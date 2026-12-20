@@ -156,3 +156,33 @@ test("cached plans follow their creature, their options and the compiler's own i
     registry.planFor({ uuid: "Item.l", type: "live" });
     assert.equal(dynamicCount, 2);
 });
+
+// Core b3 review 12-20: the compiler chosen is part of the key; options that can't be written down aren't cached.
+test("a cached plan is the chosen compiler's, and Sets, functions and cycles in the options skip the cache", async () => {
+    const registry = createRegistry();
+    const compiled = [];
+    const plan = (name) => ({ modelVersion: 12, source: { name }, resolution: { kind: "save", check: { statistic: "reflex" }, outcomes: {} } });
+    for (const name of ["A", "B"]) registry.registerCompiler({ module: name, handles: (item) => item.kind === name, compile: (item, options) => { compiled.push(`${name} ${[...(options.traits ?? [])].join(",")}`); return plan(name); } });
+    const item = { uuid: "Item.a", kind: "A" };
+    assert.equal(registry.planFor(item, { traits: new Set(["fire"]) }).module, "A");
+    assert.equal(registry.planFor(item, { traits: new Set(["cold"]) }).module, "A");
+    assert.deepEqual(compiled, ["A fire", "A cold"], "a Set isn't written down: compiled each time");
+    item.kind = "B";
+    assert.equal(registry.planFor(item).module, "B", "another compiler handles it now");
+    assert.equal((await registry.preparePlan(item)).module, "B");
+    item.kind = "none";
+    assert.equal(registry.planFor(item), null, "no handler now");
+    item.kind = "A";
+    assert.equal(registry.planFor(item).module, "A", "and back");
+    compiled.length = 0;
+    registry.planFor(item, { pick: () => 1 });
+    registry.planFor(item, { pick: () => 1 });
+    const cycle = {}; cycle.self = cycle;
+    registry.planFor(item, { cycle });
+    registry.planFor(item, { cycle });
+    assert.equal(compiled.length, 4, "callbacks and cycles: never cached");
+    compiled.length = 0;
+    registry.planFor(item, { rank: 3, traits: ["fire"] });
+    registry.planFor(item, { traits: ["fire"], rank: 3 });
+    assert.equal(compiled.length, 1, "plain options in any order: one key");
+});

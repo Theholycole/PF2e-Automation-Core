@@ -171,6 +171,11 @@ test("Heal and Harm: one roll for both at three actions, constructs unaffected; 
     assert.ok(palm.gaps.some((gap) => /check without native outcomes/.test(gap.what)), "a check beside the effect is reported");
     const bloom = registry.resolveSync(plan("Life's Fresh Bloom"), { ...context, targets: [targets[0]] }, { roll: () => ({ degree: "failure" }), damage: () => 4 });
     assert.deepEqual([bloom.changes.map((change) => change.op), bloom.gaps.some((gap) => /check without native outcomes/.test(gap.what))], [["heal", "effect"], true], "healing and effect applied, the check reported");
+    // (Core b3 review: Lay on Hands against undead with a cancelled roll — the roll's gap kept, the static gap once, nothing written.)
+    const cancelled = registry.resolveSync(plan("Lay on Hands"), { ...context, targets: [targets[2]] }, { roll: () => null, damage: () => 4 });
+    assert.deepEqual(cancelled.changes, []);
+    assert.deepEqual(cancelled.gaps.map((gap) => gap.what).sort(), ["effect after the check: Spell Effect: Lay on Hands", "roll"]);
+    assert.ok(cancelled.gaps.some((gap) => gap.path === "targets.undead.roll"));
     for (const reply of [null, {}]) {
         let call = 0;
         const result = registry.resolveSync(plan("Harm"), { ...context, actions: 3, targets: [targets[0], { id: "living2", traits: [] }] }, { roll: () => (++call === 2 ? reply : { degree: "failure" }), damage: () => 3 });

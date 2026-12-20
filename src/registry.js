@@ -15,30 +15,60 @@ const modifiedOf = (document) => document?._stats?.modifiedTime ?? document?._so
 // (Core review 12-20, spec 8: a plan compiled with its creature's numbers — an aspect's DC — went stale when only the creature changed.
 // The key holds the item, its creature (and that creature's token, for an unlinked one) as last modified, the options it was compiled
 // with, and whatever the compiler names as its own inputs: compiler.cacheKey(item, options) → string.)
+// (Core b3 review 12-20: options that can't be written down faithfully — a Set, a Map, a function, a cycle, an object that is neither plain
+// nor a document — make the plan uncached: null. A document stands for itself by its uuid or id.)
 function optionsKey(options) {
     const { noCache, ...rest } = options ?? {};
-    try {
-        return JSON.stringify(rest, (key, value) => (value && typeof value === "object" && !Array.isArray(value) && Object.getPrototypeOf(value) !== Object.prototype ? value.uuid ?? value.id ?? `[${value.constructor?.name ?? "object"}]` : value));
-    } catch {
-        return "?";
-    }
+    let lossy = false;
+    const seen = new Set();
+    const walk = (value) => {
+        if (lossy) return null;
+        if (value === null || ["string", "number", "boolean"].includes(typeof value)) return value;
+        if (value === undefined) return null;
+        if (typeof value !== "object") { lossy = true; return null; }
+        if (seen.has(value)) { lossy = true; return null; }
+        if (Array.isArray(value)) { seen.add(value); const out = value.map(walk); seen.delete(value); return out; }
+        if (Object.getPrototypeOf(value) !== Object.prototype && Object.getPrototypeOf(value) !== null) {
+            const id = value.uuid ?? value.id;
+            if (typeof id === "string" && id) return `#${id}`;
+            lossy = true;
+            return null;
+        }
+        seen.add(value);
+        const out = Object.fromEntries(Object.keys(value).sort().map((key) => [key, walk(value[key])]));
+        seen.delete(value);
+        return out;
+    };
+    const written = JSON.stringify(walk(rest));
+    return lossy ? null : written;
 }
+// The cache key, or null when the plan mustn't be cached. The compiler chosen is part of it (its module and name, or "none").
 function itemKey(item, options = {}, compiler = null) {
+    const options_ = optionsKey(options);
+    if (options_ === null) return null;
     const id = item?.uuid ?? item?._id ?? item?.id ?? item?.name;
     const actor = item?.actor ?? item?.parent ?? null;
     const own = compiler?.cacheKey ? String(compiler.cacheKey(item, options) ?? "") : "";
-    return [id, modifiedOf(item), actor?.uuid ?? "", modifiedOf(actor), modifiedOf(actor?.token), optionsKey(options), own].join("|");
+    const chosen = compiler ? `${compiler.module}/${compiler.name ?? ""}` : "none";
+    return [id, modifiedOf(item), actor?.uuid ?? "", modifiedOf(actor), modifiedOf(actor?.token), chosen, options_, own].map((part) => String(part).replaceAll("|", "\\|")).join("|");
 }
 
 export function createRegistry() {
     const families = new Map();
     const compilers = [];
     const planCache = new Map();
-    // (Keys change as creatures change: the oldest go past 1000 entries.)
+    // (Least recently used goes first past 1000 entries: a hit moves its entry to the end.)
     const remember = (key, value) => {
+        if (key === null) return;
         planCache.delete(key);
         planCache.set(key, value);
         while (planCache.size > 1000) planCache.delete(planCache.keys().next().value);
+    };
+    const cached = (key) => {
+        if (key === null || !planCache.has(key)) return undefined;
+        const value = planCache.get(key);
+        remember(key, value);
+        return value;
     };
 
     function registerFamily(family) {
@@ -74,7 +104,8 @@ export function createRegistry() {
         const key = itemKey(item, options, compiler);
         // (A compiler marked dynamic: never cached.)
         const caching = !options.noCache && !compiler?.dynamic;
-        if (caching && planCache.has(key)) return planCache.get(key);
+        const hit = caching ? cached(key) : undefined;
+        if (hit !== undefined) return hit;
         if (!compiler) {
             remember(key, null);
             return null;
@@ -94,7 +125,8 @@ export function createRegistry() {
     async function preparePlan(item, options = {}) {
         const compiler = compilers.find((entry) => entry.handles(item));
         const key = itemKey(item, options, compiler);
-        if (!options.noCache && !compiler?.dynamic && planCache.has(key)) return planCache.get(key);
+        const hit = !options.noCache && !compiler?.dynamic ? cached(key) : undefined;
+        if (hit !== undefined) return hit;
         const result = compiler ? { module: compiler.module, plan: readPlan(await compiler.compile(item, options)) } : null;
         if (!compiler?.dynamic) remember(key, result);
         return result;

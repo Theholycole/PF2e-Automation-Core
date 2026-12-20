@@ -79,6 +79,8 @@ export function* unsupportedSteps(plan, context = {}) {
         const part = yield* target.steps(target.plan, { ...context, targets: actors });
         Object.assign(result.degrees, part.degrees);
         result.changes.push(...part.changes);
+        // (Core b3 review 12-20: the delegated family's own gaps — a cancelled roll — kept, each once beside the static ones.)
+        for (const gap of part.gaps ?? []) if (!result.gaps.some((known) => known.path === gap.path && known.what === gap.what)) result.gaps.push(gap);
         // (Spec 1: Soothe's healing and its Spell Effect both — the effect on the creatures healed, or each missile target; "self" on the caster.)
         const applications = nativeOf(planWithVariant(plan, variant)).applications ?? [];
         if (applications.length && (target.steps === healingSteps || target.steps === directDamageSteps)) {
