@@ -32,8 +32,25 @@ test("dc privacy: a player's card hides only what its roll is set against", () =
     assert.equal(redactDCText("Goblin (DC 31): success", "opposed"), "Goblin (DC ?): success");
     assert.equal(redactDCText("Goblin (DC 31): success", "all"), "Goblin (DC ?): success");
     assert.equal(redactDCText("Fireball (rank 3, class DC 24): cast", "opposed"), "Fireball (rank 3, class DC 24): cast");
+    // (Elements close review 12-20: a flat check or flat-footed later in the line isn't this DC's.)
+    for (const mode of ["all", "opposed"]) {
+        assert.equal(redactDCText("Goblin (DC 31): flat-footed", mode), "Goblin (DC ?): flat-footed");
+        assert.equal(redactDCText("Goblin (DC 31): flat check DC 5", mode), "Goblin (DC ?): flat check DC 5");
+    }
+    assert.equal(redactDCText("Reflex DC 31, flat check DC 5", "opposed"), "Reflex DC 31, flat check DC 5");
+    assert.equal(redactDCText("DC 31 flat-footed until your next turn", "all"), "DC ? flat-footed until your next turn");
+    assert.equal(redactDCText("DC 5 flat", "all"), "DC 5 flat");
     // (No DC: untouched; AC alone on a monster card is left.)
     assert.equal(redactDCText("Strike +12 against the target's AC", "all"), "Strike +12 against the target's AC");
+});
+
+test("dc privacy: text split across nodes (Elements close review 12-20)", async () => {
+    const { redactPieces } = await import("../src/dc-privacy.js");
+    assert.deepEqual(redactPieces(["Reflex save, ", "DC", " 23"], "all"), ["Reflex save, ", "DC", " ?"]);
+    assert.deepEqual(redactPieces(["DC 2", "3 basic"], "all"), ["DC ?", " basic"]);
+    assert.deepEqual(redactPieces(["Goblin (", "DC 31", "): ", "flat check DC 5"], "opposed"), ["Goblin (", "DC ?", "): ", "flat check DC 5"]);
+    assert.deepEqual(redactPieces(["flat check ", "DC 5"], "all"), ["flat check ", "DC 5"]);
+    assert.deepEqual(redactPieces(["no numbers"], "all"), ["no numbers"]);
 });
 
 test("dc privacy: who sees what", () => {

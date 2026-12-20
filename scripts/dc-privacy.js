@@ -4,7 +4,7 @@
 // The GM sees everything. PF2e's metagame setting "Show DCs" and the world setting
 // "Hide monster DCs from players" turn it off.
 
-import { fromSuite, redactDCText, redactionMode, suiteFlagged } from "../src/dc-privacy.js";
+import { fromSuite, redactDCText, redactPieces, redactionMode, suiteFlagged } from "../src/dc-privacy.js";
 
 const CORE_ID = "pf2e-resolution-core";
 const SETTING = "hideMonsterDCs";
@@ -55,6 +55,15 @@ export function speakerHasPlayerOwner(message) {
     }
 }
 
+// The text's block: its nearest block-level element inside the card (text never joins across paragraphs, cells or buttons).
+const BLOCKS = new Set(["P", "DIV", "LI", "TD", "TH", "TR", "SECTION", "HEADER", "FOOTER", "H1", "H2", "H3", "H4", "H5", "H6", "LABEL", "BUTTON", "BLOCKQUOTE", "DT", "DD", "SUMMARY", "DETAILS", "ARTICLE", "LEGEND", "OPTION"]);
+function blockOf(node, root) {
+    for (let element = node.parentElement; element; element = element.parentElement) {
+        if (element === root || BLOCKS.has(element.tagName)) return element;
+    }
+    return root;
+}
+
 /** Hide the DCs in a rendered message's element (mode "all" or "opposed"). */
 export function redactElement(root, mode) {
     if (!root || !mode) return;
@@ -63,9 +72,18 @@ export function redactElement(root, mode) {
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
         if (!SKIP.has(node.parentElement?.tagName)) nodes.push(node);
     }
+    // (Elements close review 12-20: a DC split across nodes — "<strong>DC</strong> 31" — is read as one text, block by block.)
+    const groups = new Map();
     for (const node of nodes) {
-        const next = redactDCText(node.nodeValue, mode);
-        if (next !== node.nodeValue) node.nodeValue = next;
+        const block = blockOf(node, root);
+        if (!groups.has(block)) groups.set(block, []);
+        groups.get(block).push(node);
+    }
+    for (const group of groups.values()) {
+        const next = redactPieces(group.map((node) => node.nodeValue), mode);
+        group.forEach((node, index) => {
+            if (next[index] !== node.nodeValue) node.nodeValue = next[index];
+        });
     }
     for (const element of root.querySelectorAll("*")) {
         for (const name of ATTRIBUTES) {
@@ -88,11 +106,13 @@ function redactMessage(message, html) {
     try {
         if (!(html instanceof HTMLElement)) return;
         if (!message.getFlag?.(CORE_ID, "suiteCard") && !suiteFlagged(message.flags)) return;
+        // (A card can say whose DCs it shows: flags.pf2e-resolution-core.dcOwner "player" or "gm". Else its speaker decides.)
+        const owner = message.getFlag?.(CORE_ID, "dcOwner");
         const mode = redactionMode({
             isGM: !!game.user?.isGM,
             showDCs: !!game.pf2e?.settings?.metagame?.dcs,
             enabled: enabled(),
-            speakerHasPlayerOwner: speakerHasPlayerOwner(message)
+            speakerHasPlayerOwner: owner === "player" ? true : owner === "gm" ? false : speakerHasPlayerOwner(message)
         });
         redactElement(html, mode);
         // Again once the content modules' own render hooks (registered after this one) have wired the card.

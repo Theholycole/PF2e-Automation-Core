@@ -56,6 +56,29 @@ export function selectiveDifficulty(spec, creature, action) {
     return Number(listed ?? bySize ?? byLiving ?? spec.default ?? 1);
 }
 
+// ---- Overlapping difficult terrain (Suite review 12-20, Astra's ruling) ----
+// Foundry multiplies the difficulties of overlapping regions (2 × 2 = 4, which PF2e reads as greater difficult terrain). PF2e has only
+// difficult (+5 feet) and greater difficult terrain (+10 feet) for a square (Player Core p. 423). Where a suite region takes part, the square
+// takes the highest of its ordinary and greater difficulties (2 and 3); a custom multiple (any other value) still multiplies, and so does a
+// passthrough effect (an Environment feature the creature ignores, which that module's cost function divides back out). With no suite
+// region taking part: null (Foundry's own rule stands).
+export const STANDARD_DIFFICULTIES = Object.freeze([2, 3]);
+export function combineTerrainEffects(effects) {
+    const list = [...(effects ?? [])];
+    const difficulties = list.filter((effect) => effect?.name === "difficulty");
+    if (!difficulties.some((effect) => effect.suite)) return null;
+    let highest = 1;
+    let multiple = 1;
+    for (const effect of difficulties) {
+        const value = Number(effect.difficulty);
+        if (!Number.isFinite(value) || value <= 0) continue;
+        if (!effect.passthrough && STANDARD_DIFFICULTIES.includes(value)) highest = Math.max(highest, value);
+        else multiple *= value;
+    }
+    const difficulty = highest * multiple;
+    return [...list.filter((effect) => effect?.name !== "difficulty"), ...(difficulty !== 1 ? [{ name: "difficulty", difficulty }] : [])];
+}
+
 /** PF2e's terrain-effect list for a difficulty. */
 export function terrainEffects(difficulty) {
     return difficulty > 1 ? [{ name: "difficulty", difficulty }] : [];

@@ -44,32 +44,85 @@ export function redactionMode({ isGM = false, showDCs = false, enabled = true, s
     return speakerHasPlayerOwner ? "opposed" : "all";
 }
 
-// A flat check near the DC (in the same clause): left as it is.
+// A flat check bound to this DC: "flat check DC 5", "Its flat check: 14, DC 15", "flat check 12 against DC 11" (the words come right
+// before it) or "DC 11 flat check", "DC 5 flat" (right after it). Suite review 12-20: only its own words count — not a flat check later in
+// the line ("Goblin (DC 31): flat check DC 5", "Reflex DC 31, flat check DC 5") and not "flat-footed".
 const FLAT_BEFORE = /flat[\s-]*check\b[\s:(]*(?:\d+[\s,]*)?(?:(?:against|vs\.?)\s+)?$/i;
-// (Suite review 12-20: not across a comma — "Reflex DC 31, flat check DC 5" — where the flat check is the next one's.)
-const FLAT_AFTER = /^[^.;!?,]{0,14}flat\b/i;
+const FLAT_AFTER = /^[\s-]*flat(?![\s-]*footed)(?:[\s-]*check)?\b/i;
 const isFlat = (text, start, end) => FLAT_BEFORE.test(text.slice(Math.max(0, start - 40), start)) || FLAT_AFTER.test(text.slice(end, end + 30));
 
 // "DC 21", "DC: 21", "DC21".
 const ANY_DC = /\bDC(\s*:?\s*)(\d+)\b/g;
 // "vs DC 21", "against DC 21", "against the target's DC 19", "vs. AC 18", "against Kobold's Reflex DC 17".
 const OPPOSED = /\b(against|vs\.?|versus)(\s+(?:[^\s.;:,()]+\s+){0,3}?)(DC|AC)(\s*:?\s*)(\d+)\b/gi;
-
 // "Goblin (DC 31): success", "Goblin (AC 18): hit".
 const LISTED = /(\(\s*)(DC|AC)(\s*:?\s*)(\d+)(\s*\)\s*:)/gi;
 
+/**
+ * Where the numbers players shouldn't see are: [{ start, end }] over the text, each the digits of one DC or AC, each judged on its own.
+ * mode: "all" | "opposed" | null.
+ */
+export function redactionRanges(text, mode) {
+    if (!mode || typeof text !== "string" || !/\b(?:DC|AC)\s*:?\s*\d/i.test(text)) return [];
+    const ranges = new Map();
+    const add = (start, number) => ranges.set(start, { start, end: start + number.length });
+    // (The number's place: the end of the match, less what follows it.)
+    const scan = (pattern, after, kindAt, numberAt) => {
+        for (const match of text.matchAll(pattern)) {
+            const kind = String(match[kindAt]).toUpperCase();
+            const number = match[numberAt];
+            const tail = after ? match[after].length : 0;
+            const end = match.index + match[0].length - tail;
+            const start = end - number.length;
+            if (kind === "DC" && isFlat(text, match.index, end)) continue;
+            add(start, number);
+        }
+    };
+    // A DC or AC the roll is set against, or a listed creature's: hidden in both modes.
+    scan(OPPOSED, null, 3, 5);
+    scan(LISTED, 5, 2, 4);
+    if (mode === "all") {
+        for (const match of text.matchAll(ANY_DC)) {
+            const end = match.index + match[0].length;
+            if (!isFlat(text, match.index, end)) add(end - match[2].length, match[2]);
+        }
+    }
+    return [...ranges.values()].sort((a, b) => a.start - b.start);
+}
+
 /** A piece of text with the DCs players shouldn't see replaced by "?". mode: "all" | "opposed" | null. */
 export function redactDCText(text, mode) {
-    if (!mode || typeof text !== "string" || !/\b(?:DC|AC)\s*:?\s*\d/i.test(text)) return text;
-    // A DC or AC the roll is set against: hidden in both modes.
-    let out = text.replace(OPPOSED, (match, word, between, kind, gap, number, offset, whole) => {
-        if (kind.toUpperCase() === "DC" && isFlat(whole, offset, offset + match.length)) return match;
-        return `${word}${between}${kind}${gap}${HIDDEN_DC}`;
-    });
-    // A name's DC in a result list ("Goblin (DC 31): success"): the roll was set against that creature's DC. (Suite review 12-20.)
-    out = out.replace(LISTED, (match, open, kind, gap, number, close, offset, whole) => (kind.toUpperCase() === "DC" && isFlat(whole, offset, offset + match.length) ? match : `${open}${kind}${gap}${HIDDEN_DC}${close}`));
-    if (mode !== "all") return out;
-    out = out.replace(ANY_DC, (match, gap, number, offset, whole) => (isFlat(whole, offset, offset + match.length) ? match : `DC${gap}${HIDDEN_DC}`));
+    const ranges = redactionRanges(text, mode);
+    if (!ranges.length) return text;
+    let out = "", at = 0;
+    for (const { start, end } of ranges) {
+        out += text.slice(at, start) + HIDDEN_DC;
+        at = end;
+    }
+    return out + text.slice(at);
+}
+
+/**
+ * The same over text split across nodes ("<strong>DC</strong> 31", "DC <span>31</span>"): the pieces' new values, in order. The pieces are
+ * read as one text; a hidden number's first piece takes the "?", and its digits in later pieces are dropped.
+ */
+export function redactPieces(pieces, mode) {
+    const joined = pieces.join("");
+    const ranges = redactionRanges(joined, mode);
+    if (!ranges.length) return [...pieces];
+    const out = [];
+    let offset = 0;
+    for (const piece of pieces) {
+        let next = "";
+        for (let index = 0; index < piece.length; index++) {
+            const at = offset + index;
+            const range = ranges.find((entry) => at >= entry.start && at < entry.end);
+            if (!range) next += piece[index];
+            else if (at === range.start) next += HIDDEN_DC;
+        }
+        out.push(next);
+        offset += piece.length;
+    }
     return out;
 }
 

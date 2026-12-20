@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { clampD20, combineD20Limits, d20Mark, readD20Mark, selectiveDifficulty, terrainEffects, damageMemoryFrom, recentSource, rewriteRules, transformCreated, isSystemContextMessage, isTurnChange, ignoreEntries, ignoredResistanceOf, lowerResistances, loweredWords, rollIgnores, ignoredImmunitiesOf, keptImmunities, ignoredImmunityWords } from "../src/patch-logic.js";
+import { combineTerrainEffects, clampD20, combineD20Limits, d20Mark, readD20Mark, selectiveDifficulty, terrainEffects, damageMemoryFrom, recentSource, rewriteRules, transformCreated, isSystemContextMessage, isTurnChange, ignoreEntries, ignoredResistanceOf, lowerResistances, loweredWords, rollIgnores, ignoredImmunitiesOf, keptImmunities, ignoredImmunityWords } from "../src/patch-logic.js";
 
 test("d20 limits: the tightest wins, and the clamp applies them", () => {
     assert.deepEqual(combineD20Limits([{ min: 5 }, { min: 10, max: 18 }, null, { max: 15 }]), { min: 10, max: 15 });
@@ -101,7 +101,7 @@ test("the core stands aside while the spell module still patches", async () => {
     const fake = fakeFoundry({ spellModulePatches: true });
     const originals = { damage: fake.Actor.prototype.applyDamage, rules: fake.ItemPF2e.prototype.prepareRuleElements, roll: fake.Check.roll, terrain: fake.ModifyMovementCost.prototype._getTerrainEffects };
     const { patchesApi } = await install(fake);
-    assert.deepEqual(patchesApi.status(), { damage: "spell-module", rules: "spell-module", d20: "spell-module", terrain: "spell-module" });
+    assert.deepEqual(patchesApi.status(), { damage: "spell-module", rules: "spell-module", d20: "spell-module", terrain: "spell-module", terrainOverlap: "not-installed" });
     assert.equal(fake.Actor.prototype.applyDamage, originals.damage);
     assert.equal(fake.ItemPF2e.prototype.prepareRuleElements, originals.rules);
     assert.equal(fake.Check.roll, originals.roll);
@@ -112,7 +112,7 @@ test("the core stands aside while the spell module still patches", async () => {
 test("once the spell module stops, the core patches each function once and providers plug in", async () => {
     const fake = fakeFoundry({ spellModulePatches: false });
     const { patchesApi } = await install(fake);
-    assert.deepEqual(patchesApi.status(), { damage: "core", rules: "core", d20: "core", terrain: "core" });
+    assert.deepEqual(patchesApi.status(), { damage: "core", rules: "core", d20: "core", terrain: "core", terrainOverlap: "not-installed" });
     const wrapped = fake.Actor.prototype.applyDamage;
     // Installing again doesn't wrap again.
     const again = await install(fake);
@@ -245,7 +245,7 @@ test("with libWrapper on, every patch goes through it, once, by a path it can re
     const registered = fakeLibWrapper();
     try {
         const { patchesApi } = await install(fake, { beforeSetup: (api) => api.rules.registerRewriter({ module: "spells", rewrite: (item, rules) => [...rules, { key: "Added" }] }) });
-        assert.deepEqual(patchesApi.status(), { damage: "core", rules: "core", d20: "core", terrain: "core" });
+        assert.deepEqual(patchesApi.status(), { damage: "core", rules: "core", d20: "core", terrain: "core", terrainOverlap: "not-installed" });
         assert.deepEqual(registered, [
             { packageId: "pf2e-resolution-core", target: "CONFIG.pf2eResolutionCore.ItemPF2e.prototype.prepareRuleElements", type: "WRAPPER" },
             { packageId: "pf2e-resolution-core", target: "CONFIG.pf2eResolutionCore.ItemPF2e.createDocuments", type: "WRAPPER" },
@@ -331,4 +331,75 @@ test("2026-10-27: a round loaded into a firearm, crossbow or sling (its weapon's
     assert.deepEqual(kinds([pistol, other], ["item:id:musket", "item:ammo:id:slug"]), ["cold 5"]);
     // (A Collection, as PF2e's subitems are, reads the same.)
     assert.deepEqual(kinds([{ ...pistol, subitems: new Map([["shot", shot]]).values() }], ["item:ammo:id:shot"]), ["physical 20"]);
+});
+
+// Suite review 12-20 (Astra's ruling): overlapping ordinary and greater difficult terrain takes the highest where a suite region takes part.
+test("overlapping terrain: highest of ordinary and greater with a suite source; Foundry's product otherwise; custom multiples kept", () => {
+    const d = (difficulty, more = {}) => ({ name: "difficulty", difficulty, ...more });
+    const diff = (effects) => (combineTerrainEffects(effects) ?? null)?.find((effect) => effect.name === "difficulty")?.difficulty ?? (combineTerrainEffects(effects) ? 1 : null);
+    assert.equal(combineTerrainEffects([d(2), d(2)]), null, "GM regions alone: Foundry's own rule");
+    assert.equal(diff([d(2, { suite: true }), d(2)]), 2, "suite + GM ordinary: ordinary (5 extra feet)");
+    assert.equal(diff([d(2), d(2, { suite: true })]), 2, "either order");
+    assert.equal(diff([d(2, { suite: true }), d(2, { suite: true })]), 2, "two suite sources");
+    assert.equal(diff([d(2, { suite: true }), d(3)]), 3, "an explicit greater stays greater");
+    assert.equal(diff([d(3, { suite: true }), d(2)]), 3);
+    assert.equal(diff([d(2, { suite: true })]), 2, "one source alone: unchanged");
+    assert.equal(diff([d(2, { suite: true }), d(0.5)]), 1, "a custom multiple still multiplies");
+    assert.equal(diff([d(2, { suite: true }), d(2, { suite: true, passthrough: true })]), 4, "an ignored Environment feature stays a factor for that module to divide out");
+    const other = { name: "elevation", value: 5 };
+    assert.deepEqual(combineTerrainEffects([other, d(2, { suite: true }), d(2)]), [other, { name: "difficulty", difficulty: 2 }], "other effects kept as they are");
+    assert.deepEqual(combineTerrainEffects([d(2, { suite: true }), d(0.5)]), [], "a net 1 is no difficulty");
+});
+
+test("overlapping terrain: the patch marks suite behaviors, combines through TerrainData, and leaves others alone", async () => {
+    const fake = fakeFoundry({ spellModulePatches: false });
+    class TerrainData { constructor({ difficulty }) { this.difficulty = difficulty; } static resolveTerrainEffects(effects) { let difficulty = 1; for (const effect of effects) if (effect.name === "difficulty") difficulty *= effect.difficulty; return difficulty === 1 ? null : new this({ difficulty }); } }
+    class Custom { _getTerrainEffects() { return [{ name: "difficulty", difficulty: 2 }]; } }
+    fake.ModifyMovementCost.prototype._getTerrainEffects = function () { return this.out; };
+    globalThis.CONFIG.RegionBehavior.dataModels.custom = Custom;
+    globalThis.foundry = { data: { TerrainData } };
+    try {
+        const { patchesApi, fake: f } = await install(fake);
+        assert.equal(patchesApi.status().terrainOverlap, "core");
+        const behavior = (flags, out = [{ name: "difficulty", difficulty: 2 }]) => Object.assign(new f.ModifyMovementCost(), { out, behavior: { flags: {} }, region: { flags, parent: { grid: { isSquare: true } } } });
+        const elements = behavior({ "pf2e-automatic-element-resolution": { surface: "rubble" } });
+        const gm = behavior({});
+        const token = { actor: { uuid: "Actor.t", isOfType: () => true, system: { movement: { terrain: { difficult: { ignored: [] }, greater: { ignored: [] } } } } } };
+        const segment = { action: "walk" };
+        const square = [...elements._getTerrainEffects(token, segment), ...gm._getTerrainEffects(token, segment)];
+        assert.equal(TerrainData.resolveTerrainEffects(square).difficulty, 2, "Elements rubble + GM difficult: ordinary");
+        assert.equal(TerrainData.resolveTerrainEffects([...gm._getTerrainEffects(token, segment), ...gm._getTerrainEffects(token, segment)]).difficulty, 4, "GM + GM: Foundry's own");
+        assert.equal(TerrainData.resolveTerrainEffects(elements._getTerrainEffects(token, segment)).difficulty, 2, "removing the GM source leaves ordinary");
+        assert.equal(TerrainData.resolveTerrainEffects(gm._getTerrainEffects(token, segment)).difficulty, 2, "removing the Elements source leaves ordinary");
+        const greater = behavior({}, [{ name: "difficulty", difficulty: 3 }]);
+        assert.equal(TerrainData.resolveTerrainEffects([...elements._getTerrainEffects(token, segment), ...greater._getTerrainEffects(token, segment)]).difficulty, 3);
+        // (Other behavior types are wrapped too, and marked only when the suite made them.)
+        const custom = Object.assign(new Custom(), { behavior: { flags: { "pf2e-automatic-environment-resolution": { weather: true } } }, region: { flags: {} } });
+        assert.equal(custom._getTerrainEffects(token, segment)[0].suite, true);
+        // (An Environment feature the creature ignores: passed through for that module's division.)
+        const ice = behavior({ "pf2e-automatic-environment-resolution": { terrain: { key: "ice" } } });
+        const icy = { actor: { ...token.actor, system: { movement: { terrain: { difficult: { ignored: [{ environment: "all", feature: "ice" }] }, greater: { ignored: [] } } } } } };
+        const marked = ice._getTerrainEffects(icy, segment)[0];
+        assert.equal(marked.suite, true);
+        assert.equal(Boolean(marked.passthrough), true);
+    } finally {
+        delete globalThis.foundry;
+    }
+});
+
+test("overlapping terrain with libWrapper: one wrapper per module and method (the terrain patch marks modifyMovementCost itself)", async () => {
+    const fake = fakeFoundry({ spellModulePatches: false });
+    class TerrainData { static resolveTerrainEffects(effects) { return effects; } }
+    globalThis.foundry = { data: { TerrainData } };
+    const registered = fakeLibWrapper();
+    try {
+        const { patchesApi } = await install(fake);
+        assert.equal(patchesApi.status().terrainOverlap, "core");
+        const targets = registered.map((entry) => entry.target);
+        assert.equal(targets.filter((target) => target.endsWith("modifyMovementCost.prototype._getTerrainEffects")).length, 1);
+        assert.ok(targets.includes("foundry.data.TerrainData.resolveTerrainEffects"));
+    } finally {
+        delete globalThis.libWrapper;
+        delete globalThis.foundry;
+    }
 });

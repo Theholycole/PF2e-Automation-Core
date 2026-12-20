@@ -18,9 +18,12 @@
 // its own version (its markers are checked), so nothing is wrapped twice. The
 // core installs after every module's "ready" handlers have run.
 
-import { clampD20, combineD20Limits, d20Mark, damageMemoryFrom, ignoredImmunitiesOf, ignoredImmunityWords, ignoredResistanceOf, keptImmunities, lowerResistances, loweredWords, readD20Mark, recentSource, rewriteRules, rollIgnores, selectiveDifficulty, terrainEffects, transformCreated, isSystemContextMessage, isTurnChange } from "../src/patch-logic.js";
+import { clampD20, combineD20Limits, d20Mark, damageMemoryFrom, ignoredImmunitiesOf, ignoredImmunityWords, ignoredResistanceOf, keptImmunities, lowerResistances, loweredWords, readD20Mark, recentSource, rewriteRules, rollIgnores, selectiveDifficulty, terrainEffects, combineTerrainEffects, transformCreated, isSystemContextMessage, isTurnChange } from "../src/patch-logic.js";
 import { activeGM, isLeadGM } from "./runtime-utils.js";
 import { wrapMethod } from "./wrap.js";
+import { suiteFlagged } from "../src/dc-privacy.js";
+import { FEATURES } from "../src/environment/catalog.js";
+import { ignoresFeature } from "../src/environment/terrain.js";
 import { checkCreated } from "./immunity-notice.js";
 
 const CORE_ID = "pf2e-resolution-core";
@@ -35,7 +38,7 @@ const markInstalled = (name) => {
     (shared().installed ??= {})[name] = true;
 };
 
-const status = { damage: "not-installed", rules: "not-installed", d20: "not-installed", terrain: "not-installed" };
+const status = { damage: "not-installed", rules: "not-installed", d20: "not-installed", terrain: "not-installed", terrainOverlap: "not-installed" };
 const damageListeners = [];
 const ruleRewriters = [];
 const createTransformers = [];
@@ -296,13 +299,65 @@ function installTerrain() {
                 spec = null;
             }
         }
-        if (!spec) return original(token, segment, options);
+        // (Marked for overlapping terrain here: libWrapper takes one wrapper per module and method.)
+        if (!spec) return markTerrainEffects(this, original(token, segment, options), token, segment);
         const actor = token?.actor ?? token?.document?.actor;
         const creature = { uuid: actor?.uuid, isCreature: Boolean(actor?.isOfType?.("creature")), size: actor?.size, modeOfBeing: actor?.modeOfBeing };
         const difficulty = selectiveDifficulty(spec, creature, segment?.action);
-        return difficulty === null ? [] : terrainEffects(difficulty);
+        return difficulty === null ? [] : markTerrainEffects(this, terrainEffects(difficulty), token, segment);
     }, "MIXED");
     markInstalled("terrain");
+    return "core";
+}
+
+// ---- overlapping terrain (Suite review 12-20) ----
+// Each region behavior's difficulty is marked with whether a suite module made its region (or the behavior, or a selective spec), then
+// TerrainData.resolveTerrainEffects combines a square's effects by combineTerrainEffects when one is the suite's. Regions none of the
+// suite's modules made combine as Foundry has them. Nothing else in a behavior's answer changes.
+const ENVIRONMENT_ID = "pf2e-automatic-environment-resolution";
+const isSuiteBehavior = (system) => {
+    const behavior = system?.behavior ?? system?.parent;
+    const region = system?.region ?? behavior?.parent;
+    return Boolean(behavior?.flags?.[CORE_ID]?.selectiveTerrain || region?.flags?.[CORE_ID]?.selectiveTerrain || suiteFlagged(behavior?.flags) || suiteFlagged(region?.flags));
+};
+// (The Environment module's ignoring of a feature: its cost function divides that region's multiple back out on square grids.)
+function environmentPassthrough(system, token, segment) {
+    const region = system?.region ?? (system?.behavior ?? system?.parent)?.parent;
+    const key = region?.flags?.[ENVIRONMENT_ID]?.terrain?.key;
+    if (!key || !(FEATURES[key]?.cost > 1) || !["walk", "travel"].includes(segment?.action)) return false;
+    if (!(region.parent?.grid?.isSquare ?? globalThis.canvas?.grid?.isSquare)) return false;
+    const terrain = (token?.actor ?? token?.document?.actor)?.system?.movement?.terrain;
+    return ignoresFeature(key, { difficult: [...(terrain?.difficult?.ignored ?? [])], greater: [...(terrain?.greater?.ignored ?? [])] }) !== "none";
+}
+export function markTerrainEffects(system, effects, token, segment) {
+    if (!Array.isArray(effects) || !effects.some((effect) => effect?.name === "difficulty") || !isSuiteBehavior(system)) return effects;
+    const passthrough = environmentPassthrough(system, token, segment);
+    return effects.map((effect) => (effect?.name === "difficulty" ? { ...effect, suite: true, ...(passthrough ? { passthrough: true } : {}) } : effect));
+}
+
+function installTerrainOverlap() {
+    const Terrain = globalThis.foundry?.data?.TerrainData;
+    if (typeof Terrain?.resolveTerrainEffects !== "function") return "not-installed";
+    if (installed("terrainOverlap")) return "core";
+    // (Every behavior type with its own answer: a subclass's doesn't call its parent's.)
+    const wrapped = new Set();
+    for (const [key, type] of Object.entries(CONFIG.RegionBehavior?.dataModels ?? {})) {
+        for (let proto = type?.prototype; proto && proto !== Object.prototype; proto = Object.getPrototypeOf(proto)) {
+            if (!Object.hasOwn(proto, "_getTerrainEffects") || wrapped.has(proto)) continue;
+            wrapped.add(proto);
+            // (The core's own terrain patch already marks modifyMovementCost.)
+            if (proto === type.prototype && !(key === "modifyMovementCost" && installed("terrain"))) {
+                wrapMethod(CORE_ID, `CONFIG.RegionBehavior.dataModels.${key}.prototype._getTerrainEffects`, function (original, token, segment, options) {
+                    return markTerrainEffects(this, original(token, segment, options), token, segment);
+                }, "WRAPPER");
+            }
+            break;
+        }
+    }
+    wrapMethod(CORE_ID, "foundry.data.TerrainData.resolveTerrainEffects", function (original, effects, options) {
+        return original(combineTerrainEffects(effects) ?? effects, options);
+    }, "WRAPPER");
+    markInstalled("terrainOverlap");
     return "core";
 }
 
@@ -326,7 +381,7 @@ export function installPatches() {
     // After every module's ready handlers: a module that still installs its own
     // version has done so by now, and its marker makes the core stand aside.
     setTimeout(() => {
-        for (const [name, install] of [["damage", installDamage], ["rules", installRules], ["d20", installD20], ["terrain", installTerrain]]) {
+        for (const [name, install] of [["damage", installDamage], ["rules", installRules], ["d20", installD20], ["terrain", installTerrain], ["terrainOverlap", installTerrainOverlap]]) {
             try {
                 status[name] = install();
             } catch (error) {
