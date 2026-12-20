@@ -84,7 +84,9 @@ function multiply(a, b) {
 }
 
 function withFlavor(value, flavor) {
-    return merge(value.groups.map((group) => ({ ...group, flavor: group.flavor ?? flavor })));
+    // (2026-12-20, Astra's Ability recheck 47: "(1[splash])[electricity]" — the outer words added to an inner flavor, its own type still winning:
+    // electricity splash, not untyped splash.)
+    return merge(value.groups.map((group) => ({ ...group, flavor: group.flavor && flavor ? [...flavor, ...group.flavor] : group.flavor ?? flavor })));
 }
 
 function parser(tokens, variables) {
