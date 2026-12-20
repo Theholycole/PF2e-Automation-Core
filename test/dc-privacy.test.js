@@ -16,6 +16,9 @@ test("dc privacy: flat checks keep their DC", () => {
     assert.equal(redactDCText("Its flat check: 14, DC 15, a success", "all"), "Its flat check: 14, DC 15, a success");
     assert.equal(redactDCText("Flat check 12 against DC 11: still hits", "opposed"), "Flat check 12 against DC 11: still hits");
     assert.equal(redactDCText("A DC 11 flat check, then a DC 22 Will save.", "all"), "A DC 11 flat check, then a DC ? Will save.");
+    // (Suite review 12-20: a flat check after a comma is the next DC's, not this one's.)
+    assert.equal(redactDCText("Reflex DC 31, flat check DC 5", "all"), "Reflex DC ?, flat check DC 5");
+    assert.equal(redactDCText("Basic Reflex save, DC 23", "all"), "Basic Reflex save, DC ?");
 });
 
 test("dc privacy: a player's card hides only what its roll is set against", () => {
@@ -25,6 +28,10 @@ test("dc privacy: a player's card hides only what its roll is set against", () =
     assert.equal(redactDCText("Fireball (rank 3, class DC 24)", "opposed"), "Fireball (rank 3, class DC 24)");
     assert.equal(redactDCText("DC 33 basic Reflex save", "opposed"), "DC 33 basic Reflex save");
     assert.equal(redactDCText("DC 33 basic Reflex save", null), "DC 33 basic Reflex save");
+    // (Suite review 12-20: a listed creature's DC is the one the roll was set against.)
+    assert.equal(redactDCText("Goblin (DC 31): success", "opposed"), "Goblin (DC ?): success");
+    assert.equal(redactDCText("Goblin (DC 31): success", "all"), "Goblin (DC ?): success");
+    assert.equal(redactDCText("Fireball (rank 3, class DC 24): cast", "opposed"), "Fireball (rank 3, class DC 24): cast");
     // (No DC: untouched; AC alone on a monster card is left.)
     assert.equal(redactDCText("Strike +12 against the target's AC", "all"), "Strike +12 against the target's AC");
 });
@@ -41,5 +48,22 @@ test("dc privacy: the suite's messages", () => {
     assert.equal(fromSuite("Error\n    at wireCard (https://x/modules/pf2e-automatic-ability-resolution/scripts/live.js:157:12)"), true);
     assert.equal(fromSuite("Error\n    at async roll (https://x/systems/pf2e/pf2e.mjs:1:1)"), false);
     assert.equal(suiteFlagged({ "pf2e-automatic-item-resolution": { card: {} } }), true);
+    // (Suite review 12-20: the Elements module's cards.)
+    assert.equal(suiteFlagged({ "pf2e-automatic-element-resolution": { card: { check: { dc: 23 } } } }), true);
+    assert.equal(fromSuite("Error\n    at postPlan (https://x/modules/pf2e-automatic-element-resolution/scripts/cards.js:40:9)"), true);
     assert.equal(suiteFlagged({ pf2e: { context: {} }, "pf2e-automatic-item-resolution": {} }), false);
+});
+
+test("dc privacy: an alias-only card isn't its author's character's (Suite review 12-20)", async () => {
+    const { speakerHasPlayerOwner } = await import("../scripts/dc-privacy.js");
+    const character = { hasPlayerOwner: true };
+    const owned = { hasPlayerOwner: true };
+    globalThis.ChatMessage = { getSpeakerActor: (speaker) => (speaker?.actor === "hero" ? owned : null) };
+    try {
+        // (Foundry's speakerActor would give the author's character here.)
+        assert.equal(speakerHasPlayerOwner({ speaker: { alias: "Elements" }, speakerActor: character }), false);
+        assert.equal(speakerHasPlayerOwner({ speaker: { actor: "hero" }, speakerActor: owned }), true);
+    } finally {
+        delete globalThis.ChatMessage;
+    }
 });

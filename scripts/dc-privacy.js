@@ -44,9 +44,11 @@ function stampSuite(document) {
     }
 }
 
-function speakerHasPlayerOwner(message) {
+export function speakerHasPlayerOwner(message) {
     try {
-        const actor = message.speakerActor ?? ChatMessage.getSpeakerActor?.(message.speaker) ?? null;
+        // (Suite review 12-20: the speaker itself only. Foundry's speakerActor falls back to the author's assigned character, so a GM's
+        // alias-only card ("Elements") read as a player's own when the GM user had a character, and kept every DC.)
+        const actor = ChatMessage.getSpeakerActor?.(message.speaker) ?? null;
         return !!actor?.hasPlayerOwner;
     } catch {
         return false;

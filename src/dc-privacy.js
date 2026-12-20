@@ -20,6 +20,7 @@ export const SUITE_MODULE_IDS = Object.freeze([
     "pf2e-automatic-feat-resolution",
     "pf2e-automatic-kineticist-resolution",
     "pf2e-automatic-environment-resolution",
+    "pf2e-automatic-element-resolution",
     "pf2e-e7-rules"
 ]);
 
@@ -45,13 +46,17 @@ export function redactionMode({ isGM = false, showDCs = false, enabled = true, s
 
 // A flat check near the DC (in the same clause): left as it is.
 const FLAT_BEFORE = /flat[\s-]*check\b[\s:(]*(?:\d+[\s,]*)?(?:(?:against|vs\.?)\s+)?$/i;
-const FLAT_AFTER = /^[^.;!?]{0,14}flat\b/i;
+// (Suite review 12-20: not across a comma — "Reflex DC 31, flat check DC 5" — where the flat check is the next one's.)
+const FLAT_AFTER = /^[^.;!?,]{0,14}flat\b/i;
 const isFlat = (text, start, end) => FLAT_BEFORE.test(text.slice(Math.max(0, start - 40), start)) || FLAT_AFTER.test(text.slice(end, end + 30));
 
 // "DC 21", "DC: 21", "DC21".
 const ANY_DC = /\bDC(\s*:?\s*)(\d+)\b/g;
 // "vs DC 21", "against DC 21", "against the target's DC 19", "vs. AC 18", "against Kobold's Reflex DC 17".
 const OPPOSED = /\b(against|vs\.?|versus)(\s+(?:[^\s.;:,()]+\s+){0,3}?)(DC|AC)(\s*:?\s*)(\d+)\b/gi;
+
+// "Goblin (DC 31): success", "Goblin (AC 18): hit".
+const LISTED = /(\(\s*)(DC|AC)(\s*:?\s*)(\d+)(\s*\)\s*:)/gi;
 
 /** A piece of text with the DCs players shouldn't see replaced by "?". mode: "all" | "opposed" | null. */
 export function redactDCText(text, mode) {
@@ -61,6 +66,8 @@ export function redactDCText(text, mode) {
         if (kind.toUpperCase() === "DC" && isFlat(whole, offset, offset + match.length)) return match;
         return `${word}${between}${kind}${gap}${HIDDEN_DC}`;
     });
+    // A name's DC in a result list ("Goblin (DC 31): success"): the roll was set against that creature's DC. (Suite review 12-20.)
+    out = out.replace(LISTED, (match, open, kind, gap, number, close, offset, whole) => (kind.toUpperCase() === "DC" && isFlat(whole, offset, offset + match.length) ? match : `${open}${kind}${gap}${HIDDEN_DC}${close}`));
     if (mode !== "all") return out;
     out = out.replace(ANY_DC, (match, gap, number, offset, whole) => (isFlat(whole, offset, offset + match.length) ? match : `DC${gap}${HIDDEN_DC}`));
     return out;
