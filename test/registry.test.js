@@ -186,3 +186,20 @@ test("a cached plan is the chosen compiler's, and Sets, functions and cycles in 
     registry.planFor(item, { traits: ["fire"], rank: 3 });
     assert.equal(compiled.length, 1, "plain options in any order: one key");
 });
+
+test("undefined and non-finite option values aren't cached; a document isn't the same key as its id as a string", () => {
+    const registry = createRegistry();
+    let compiled = 0;
+    registry.registerCompiler({ module: "A", handles: () => true, compile: () => { compiled++; return { modelVersion: 12, source: { name: "A" }, resolution: { kind: "save", check: { statistic: "reflex" }, outcomes: {} } }; } });
+    const item = { uuid: "Item.t" };
+    for (const value of [undefined, NaN, Infinity]) registry.planFor(item, { value });
+    assert.equal(compiled, 3);
+    registry.planFor(item, { value: null });
+    registry.planFor(item, { value: null });
+    assert.equal(compiled, 4, "null is a plain value");
+    class Doc { constructor(id) { this.uuid = id; } }
+    registry.planFor(item, { target: new Doc("Actor.x") });
+    registry.planFor(item, { target: "#Actor.x" });
+    registry.planFor(item, { target: { $document: "Actor.x" } });
+    assert.equal(compiled, 7);
+});

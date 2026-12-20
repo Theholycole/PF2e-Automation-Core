@@ -23,19 +23,22 @@ function optionsKey(options) {
     const seen = new Set();
     const walk = (value) => {
         if (lossy) return null;
-        if (value === null || ["string", "number", "boolean"].includes(typeof value)) return value;
-        if (value === undefined) return null;
+        // (Core review 12-20, low: undefined and non-finite numbers would print as null — uncached.)
+        if (value === null || typeof value === "string" || typeof value === "boolean") return value;
+        if (typeof value === "number") { if (Number.isFinite(value)) return value; lossy = true; return null; }
+        if (value === undefined) { lossy = true; return null; }
         if (typeof value !== "object") { lossy = true; return null; }
         if (seen.has(value)) { lossy = true; return null; }
-        if (Array.isArray(value)) { seen.add(value); const out = value.map(walk); seen.delete(value); return out; }
+        // (Each kind tagged, so an array, a plain object and a document never write the same.)
+        if (Array.isArray(value)) { seen.add(value); const out = ["a", ...value.map(walk)]; seen.delete(value); return out; }
         if (Object.getPrototypeOf(value) !== Object.prototype && Object.getPrototypeOf(value) !== null) {
             const id = value.uuid ?? value.id;
-            if (typeof id === "string" && id) return `#${id}`;
+            if (typeof id === "string" && id) return ["d", id];
             lossy = true;
             return null;
         }
         seen.add(value);
-        const out = Object.fromEntries(Object.keys(value).sort().map((key) => [key, walk(value[key])]));
+        const out = ["o", ...Object.keys(value).sort().map((key) => [key, walk(value[key])])];
         seen.delete(value);
         return out;
     };
