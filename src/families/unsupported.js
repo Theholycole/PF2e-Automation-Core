@@ -16,7 +16,7 @@ import { saveSteps, saveGaps } from "./save.js";
 import { directDamageSteps } from "./direct-damage.js";
 import { healingSteps } from "./healing.js";
 import { applicationChanges } from "./effect.js";
-import { mechanicalVariants, nativeOf, planWithActions, planWithVariant, variantFor } from "./shared.js";
+import { idOf, mechanicalVariants, nativeOf, planWithActions, planWithVariant, unaffectedByVariants, variantFor } from "./shared.js";
 
 export const UNSUPPORTED_KIND = "unsupported";
 
@@ -46,7 +46,15 @@ export function unsupportedGaps(plan) {
     for (const form of forms) {
         const target = delegate(form);
         if (!target) gaps.push({ path: "resolution.native", what: form.variantName ? `nothing native (${form.variantName})` : "nothing native" });
-        else if (target.steps === saveSteps) gaps.push(...saveGaps(target.plan));
+        else if (target.steps === saveSteps) {
+            gaps.push(...saveGaps(target.plan));
+            // (Core review 12-20, spec 1: a spell effect beside a check — which degrees it follows isn't in PF2e's data — is reported, not dropped.)
+            for (const application of nativeOf(form).applications ?? []) gaps.push({ path: "resolution.native.applications", what: `effect after the check: ${application.label ?? application.uuid}` });
+        } else if (nativeOf(form).check) {
+            // (Palm-Held Sun, Life's Fresh Bloom: a check with no rows in PF2e's data — the effect and healing are applied, the check is
+            // reported, not dropped.)
+            gaps.push({ path: "resolution.native.check", what: "check without native outcomes (left to the table)" });
+        }
     }
     return gaps;
 }
@@ -57,6 +65,7 @@ export function* unsupportedSteps(plan, context = {}) {
     // Targets grouped by the variant each one gets.
     const groups = new Map();
     for (const actor of targets) {
+        if (unaffectedByVariants(plan, actor, context)) continue;
         const variant = variantFor(plan, actor, context);
         const key = variant?.name ?? "";
         if (!groups.has(key)) groups.set(key, { variant, actors: [] });
@@ -70,6 +79,16 @@ export function* unsupportedSteps(plan, context = {}) {
         const part = yield* target.steps(target.plan, { ...context, targets: actors });
         Object.assign(result.degrees, part.degrees);
         result.changes.push(...part.changes);
+        // (Spec 1: Soothe's healing and its Spell Effect both — the effect on the creatures healed, or each missile target; "self" on the caster.)
+        const applications = nativeOf(planWithVariant(plan, variant)).applications ?? [];
+        if (applications.length && (target.steps === healingSteps || target.steps === directDamageSteps)) {
+            const reached = target.steps === healingSteps ? new Set(part.changes.filter((change) => change.op === "heal").map((change) => change.target)) : null;
+            const recipients = reached ? actors.filter((actor, index) => reached.has(idOf(context, actor, index)) || reached.has(idOf(context, actor, -1))) : actors;
+            for (const application of applications) {
+                if (application.recipients !== "self" && !recipients.length) continue;
+                result.changes.push(...applicationChanges([application], { ...context, targets: recipients }));
+            }
+        }
         result.decisions.push(...part.decisions);
     }
     return result;

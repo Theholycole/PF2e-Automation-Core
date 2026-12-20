@@ -451,3 +451,18 @@ test("damage source stamp: bound to the applications running; ambiguous overlap 
         assert.equal(stamps["Item.sword"], "Item.sword");
     }
 });
+
+// Core review 12-20, optional: a reused check context doesn't carry an earlier roll's d20 mark.
+test("a reused check context gets only this roll's d20 mark", async () => {
+    const fake = fakeFoundry({ spellModulePatches: false });
+    fake.Check.roll = async (check, context) => [...(context.domains ?? [])];
+    const { patchesApi } = await install(fake);
+    let limits = { min: 10, max: null };
+    patchesApi.d20.registerLimitProvider({ module: "test-d20", limits: () => limits });
+    const context = { actor: { uuid: "Actor.r" }, domains: ["skill-check"] };
+    assert.deepEqual(await game.pf2e.Check.roll({}, context), ["skill-check", d20Mark({ min: 10, max: null })]);
+    limits = { min: null, max: 15 };
+    assert.deepEqual(await game.pf2e.Check.roll({}, context), ["skill-check", d20Mark({ min: null, max: 15 })], "the new provider's mark, not the first");
+    limits = null;
+    assert.deepEqual(await game.pf2e.Check.roll({}, context), ["skill-check"], "no limits now: no mark");
+});

@@ -92,8 +92,36 @@ export function variantFor(plan, actor, context = {}) {
     return healing ?? variants.find((variant) => variant.check) ?? variants[0];
 }
 
+// (Spec 3: a heal-or-harm choice per target — Lay on Hands' Healing or Vs. Undead — leaves out a creature its energy neither heals nor
+// harms, an ordinary construct.)
+export function unaffectedByVariants(plan, actor, context) {
+    const healing = mechanicalVariants(plan).find((variant) => ["living", "undead"].includes(variant.healing?.recipients) && variant.healing?.components?.length);
+    if (!healing || !actor) return false;
+    const recipients = healing.healing.recipients;
+    return !healsTarget(recipients, actor, context) && !harmedBy(recipients, actor, context);
+}
+
 export function hasVoidHealing(context, actor) {
     return context.voidHealing?.(actor) ?? actor?.voidHealing ?? (context.traits?.(actor) ?? actor?.traits ?? []).includes("undead");
+}
+
+// (Core review 12-20, spec 3: a creature's mode of being — PF2e's own when it has one (an automaton PC with the construct trait is living),
+// else from its traits: undead, construct, or living. An ordinary construct is neither healed by vitality nor harmed by it, and void neither
+// heals nor harms it.)
+export function modeOfBeing(context, actor) {
+    const own = context.modeOfBeing?.(actor) ?? actor?.modeOfBeing;
+    if (typeof own === "string") return own;
+    const traits = context.traits?.(actor) ?? actor?.traits ?? [];
+    return traits.includes("undead") ? "undead" : traits.includes("construct") ? "construct" : "living";
+}
+const isLiving = (context, actor) => !hasVoidHealing(context, actor) && modeOfBeing(context, actor) === "living";
+
+// Whether a heal-or-harm spell's energy harms a creature it doesn't heal: vitality ("living" recipients) harms void healers, void
+// ("undead" recipients) harms the living. Other recipients: anyone not healed.
+export function harmedBy(recipients, actor, context) {
+    if (recipients === "living") return hasVoidHealing(context, actor);
+    if (recipients === "undead") return isLiving(context, actor);
+    return true;
 }
 
 // Whether a creature receives a spell's healing: "living" (no void healing),
@@ -101,7 +129,7 @@ export function hasVoidHealing(context, actor) {
 export function healsTarget(recipients, actor, context) {
     switch (recipients) {
         case "living":
-            return !hasVoidHealing(context, actor);
+            return isLiving(context, actor);
         case "undead":
             return hasVoidHealing(context, actor);
         case "willing":

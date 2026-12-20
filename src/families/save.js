@@ -16,7 +16,7 @@
 import { DEGREES, SAVES, isSkillOrLore } from "../model/constants.js";
 import { makeDecision } from "../model/decisions.js";
 import { drive, driveSync } from "../drive.js";
-import { healingOf, healsTarget, planWithActions, sharedDamageOf } from "./shared.js";
+import { harmedBy, healingOf, healsTarget, planWithActions, sharedDamageOf } from "./shared.js";
 import { readPlan } from "../model/plan.js";
 import { addSteps, parseDamage, parseDamagePools } from "../model/dice.js";
 
@@ -246,9 +246,18 @@ export function* saveSteps(plan, context = {}) {
     const nativeHealing = healingOf(plan);
     const healing = nativeHealing ? sharedComponentsAt(nativeHealing, baseRank, castRank) : [];
     let healAmount = null;
-    if (healing.length) healAmount = (yield* rollEach(healing.flatMap((component) => component.instances))).reduce((sum, { amount }) => sum + amount, 0);
+    // (Core review 12-20, spec 2: three-action Heal "deals that amount" — when the healing is the same dice as the shared damage, the one roll
+    // serves both. The two-action form's +8 healing differs, so it keeps its own roll; degree multipliers still apply to the damage.)
+    const dice = (component) => JSON.stringify((component?.instances ?? []).map((instance) => [instance.dice ?? [], Number(instance.constant ?? 0)]));
+    const sameRoll = sharedOnce && healing.length && healing.every((component) => {
+        const match = components.find((entry) => entry.id === component.id);
+        return match && dice(match) === dice(component);
+    });
+    if (sameRoll) healAmount = healing.reduce((sum, component) => sum + (sharedOnce.get(component.id) ?? []).reduce((total, { amount }) => total + amount, 0), 0);
+    else if (healing.length) healAmount = (yield* rollEach(healing.flatMap((component) => component.instances))).reduce((sum, { amount }) => sum + amount, 0);
 
     const degrees = {};
+    const unrolled = [];
     const rolls = {};
     const changes = [];
     const caster = context.caster ?? null;
@@ -260,6 +269,8 @@ export function* saveSteps(plan, context = {}) {
             changes.push({ op: "heal", target, amount: healAmount });
             continue;
         }
+        // (Spec 3: an ordinary construct, neither healed nor harmed by the energy: unaffected, no save.)
+        if (healAmount !== null && !harmedBy(nativeHealing.recipients ?? "any", actor, context)) continue;
         // Pre-roll: a GM question that sets a modifier (Chroma Leach, Phase Bolt).
         let adjustment = 0;
         const preRoll = resolution.attackAdjustment;
@@ -304,6 +315,12 @@ export function* saveSteps(plan, context = {}) {
             // twice, the worse kept: misfortune.)
             const bonus = Number(check.bonus?.value) || 0;
             roll = yield { type: "roll", statistic: slug, options: { actor, modifier: save.modifier + adjustment + bonus, dc, ...(bonus ? { bonus: { value: bonus, type: check.bonus.type ?? "untyped" } } : {}), ...(check.misfortune ? { misfortune: true } : {}) } };
+        }
+        // (Core review 12-20: a roll that came back empty or cancelled — a closed dialog — is that target's gap, not a crash or an
+        // undefined degree that applies nothing silently.)
+        if (!["criticalSuccess", "success", "failure", "criticalFailure"].includes(roll?.degree)) {
+            unrolled.push({ path: `targets.${target}.roll`, what: "roll" });
+            continue;
         }
         let degree = roll.degree;
 
@@ -451,7 +468,7 @@ export function* saveSteps(plan, context = {}) {
         if (text) changes.push({ op: "note", audience: "gm", text });
     }
 
-    return { degrees, rolls, changes, decisions, records: [], gaps: saveGaps(plan) };
+    return { degrees, rolls, changes, decisions, records: [], gaps: [...saveGaps(plan), ...unrolled] };
 }
 
 export const resolveSave = (plan, context, io) => drive(saveSteps(plan, context), io);

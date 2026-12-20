@@ -11,16 +11,35 @@ import { validateChanges } from "./model/changes.js";
 import { validateDecision } from "./model/decisions.js";
 import { driveSync } from "./drive.js";
 
-function itemKey(item) {
+const modifiedOf = (document) => document?._stats?.modifiedTime ?? document?._source?._stats?.modifiedTime ?? "";
+// (Core review 12-20, spec 8: a plan compiled with its creature's numbers — an aspect's DC — went stale when only the creature changed.
+// The key holds the item, its creature (and that creature's token, for an unlinked one) as last modified, the options it was compiled
+// with, and whatever the compiler names as its own inputs: compiler.cacheKey(item, options) → string.)
+function optionsKey(options) {
+    const { noCache, ...rest } = options ?? {};
+    try {
+        return JSON.stringify(rest, (key, value) => (value && typeof value === "object" && !Array.isArray(value) && Object.getPrototypeOf(value) !== Object.prototype ? value.uuid ?? value.id ?? `[${value.constructor?.name ?? "object"}]` : value));
+    } catch {
+        return "?";
+    }
+}
+function itemKey(item, options = {}, compiler = null) {
     const id = item?.uuid ?? item?._id ?? item?.id ?? item?.name;
-    const modified = item?._stats?.modifiedTime ?? item?._source?._stats?.modifiedTime ?? "";
-    return `${id}|${modified}`;
+    const actor = item?.actor ?? item?.parent ?? null;
+    const own = compiler?.cacheKey ? String(compiler.cacheKey(item, options) ?? "") : "";
+    return [id, modifiedOf(item), actor?.uuid ?? "", modifiedOf(actor), modifiedOf(actor?.token), optionsKey(options), own].join("|");
 }
 
 export function createRegistry() {
     const families = new Map();
     const compilers = [];
     const planCache = new Map();
+    // (Keys change as creatures change: the oldest go past 1000 entries.)
+    const remember = (key, value) => {
+        planCache.delete(key);
+        planCache.set(key, value);
+        while (planCache.size > 1000) planCache.delete(planCache.keys().next().value);
+    };
 
     function registerFamily(family) {
         if (!family || typeof family.kind !== "string" || !family.kind) throw new Error("A family needs a kind.");
@@ -51,11 +70,13 @@ export function createRegistry() {
     // compile returns a Promise (the spell module's looks up referenced spells
     // first) needs preparePlan or preparePlans before planFor can answer.
     function planFor(item, options = {}) {
-        const key = itemKey(item);
-        if (!options.noCache && planCache.has(key)) return planCache.get(key);
         const compiler = compilers.find((entry) => entry.handles(item));
+        const key = itemKey(item, options, compiler);
+        // (A compiler marked dynamic: never cached.)
+        const caching = !options.noCache && !compiler?.dynamic;
+        if (caching && planCache.has(key)) return planCache.get(key);
         if (!compiler) {
-            planCache.set(key, null);
+            remember(key, null);
             return null;
         }
         const compiled = compiler.compile(item, options);
@@ -64,18 +85,18 @@ export function createRegistry() {
             throw new Error(`${compiler.module} compiles ${item?.name ?? "this item"} asynchronously: call registry.preparePlan(item) or preparePlans(items) first.`);
         }
         const result = { module: compiler.module, plan: readPlan(compiled) };
-        planCache.set(key, result);
+        if (!compiler.dynamic) remember(key, result);
         return result;
     }
 
     // Compiles (awaiting async compilers) and caches, so planFor answers
     // synchronously afterwards. Rejects if the compiler fails.
     async function preparePlan(item, options = {}) {
-        const key = itemKey(item);
-        if (!options.noCache && planCache.has(key)) return planCache.get(key);
         const compiler = compilers.find((entry) => entry.handles(item));
+        const key = itemKey(item, options, compiler);
+        if (!options.noCache && !compiler?.dynamic && planCache.has(key)) return planCache.get(key);
         const result = compiler ? { module: compiler.module, plan: readPlan(await compiler.compile(item, options)) } : null;
-        planCache.set(key, result);
+        if (!compiler?.dynamic) remember(key, result);
         return result;
     }
 

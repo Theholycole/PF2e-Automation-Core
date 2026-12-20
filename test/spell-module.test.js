@@ -140,3 +140,40 @@ test("the core's text patterns and runtime helpers match the spell module's", { 
     const core = readFileSync(new URL("../scripts/runtime-utils.js", import.meta.url), "utf8");
     assert.equal(strip(core), strip(spell), "runtime-utils differs beyond MODULE_ID");
 });
+
+// Core review 12-20, spec 1–3 and the optional roll check, on the compiled PF2e spells.
+test("Heal and Harm: one roll for both at three actions, constructs unaffected; Soothe's effect with its healing; an empty roll is a gap", { skip: !available && "spell module or PF2e data not found" }, async () => {
+    const { compileAbility } = await import(`${SPELL_MODULE}/src/compiler/index.js`);
+    const { spells, options } = await compileOptions();
+    const registry = createRegistry();
+    CORE_FAMILIES.forEach((family) => registry.registerFamily(family));
+    const plan = (name) => compileAbility(spells.find((spell) => spell.name === name), options);
+    const targets = [{ id: "living", traits: [] }, { id: "construct", traits: ["construct"] }, { id: "undead", traits: ["undead"] }, { id: "automaton", traits: ["construct"], modeOfBeing: "living" }, { id: "void", traits: [], voidHealing: true }];
+    const context = { caster: { id: "mage" }, targets, statistic: () => ({ modifier: 10, dc: 20 }), allied: (actor) => ["living", "automaton"].includes(actor.id) };
+    const summary = (result) => result.changes.map((change) => `${change.target} ${change.op}${change.amount !== undefined ? ` ${change.amount}` : change.instances ? ` ${change.instances.reduce((sum, entry) => sum + entry.amount, 0)}` : ""}`);
+    for (const [name, healed, harmed] of [["Heal", ["living", "automaton"], ["undead", "void"]], ["Harm", ["undead", "void"], ["living", "automaton"]]]) {
+        let n = 1;
+        const result = registry.resolveSync(plan(name), { ...context, actions: 3 }, { roll: () => ({ degree: "failure" }), damage: () => ++n });
+        assert.deepEqual(summary(result).sort(), [...healed.map((id) => `${id} heal 2`), ...harmed.map((id) => `${id} damage 2`)].sort(), `${name}: the one roll (2) heals and harms`);
+        // (Two actions: the +8 healing is its own roll.)
+        const two = registry.resolveSync(plan(name), { ...context, actions: 2, targets: [targets[name === "Heal" ? 0 : 2]] }, { roll: () => ({ degree: "failure" }), damage: (instance) => 1 + Number(instance.constant ?? 0) });
+        assert.deepEqual(summary(two), [`${name === "Heal" ? "living" : "undead"} heal 9`]);
+    }
+    // (A critical failure still doubles the shared roll.)
+    const crit = registry.resolveSync(plan("Heal"), { ...context, actions: 3, targets: [targets[2]] }, { roll: () => ({ degree: "criticalFailure" }), damage: () => 3 });
+    assert.deepEqual(summary(crit), ["undead damage 6"]);
+    const soothe = registry.resolveSync(plan("Soothe"), { ...context, targets: [targets[0]] }, { damage: () => 4 });
+    assert.deepEqual(soothe.changes.map((change) => change.op), ["heal", "effect"]);
+    assert.equal(soothe.changes[1].effect.label, "Spell Effect: Soothe");
+    const layOnHands = registry.resolveSync(plan("Lay on Hands"), { ...context, targets: [targets[1]] }, { roll: () => ({ degree: "failure" }), damage: () => 4 });
+    assert.deepEqual(layOnHands.changes, [], "an ordinary construct: neither variant");
+    const palm = registry.resolveSync(plan("Palm-Held Sun"), { ...context, targets: [targets[0]] }, { roll: () => ({ degree: "failure" }), damage: () => 4 });
+    assert.ok(palm.gaps.some((gap) => /check without native outcomes/.test(gap.what)), "a check beside the effect is reported");
+    const bloom = registry.resolveSync(plan("Life's Fresh Bloom"), { ...context, targets: [targets[0]] }, { roll: () => ({ degree: "failure" }), damage: () => 4 });
+    assert.deepEqual([bloom.changes.map((change) => change.op), bloom.gaps.some((gap) => /check without native outcomes/.test(gap.what))], [["heal", "effect"], true], "healing and effect applied, the check reported");
+    for (const reply of [null, {}]) {
+        let call = 0;
+        const result = registry.resolveSync(plan("Harm"), { ...context, actions: 3, targets: [targets[0], { id: "living2", traits: [] }] }, { roll: () => (++call === 2 ? reply : { degree: "failure" }), damage: () => 3 });
+        assert.deepEqual([Object.keys(result.degrees), result.gaps.filter((gap) => gap.what === "roll").map((gap) => gap.path)], [["living"], ["targets.living2.roll"]], `roll ${JSON.stringify(reply)}`);
+    }
+});

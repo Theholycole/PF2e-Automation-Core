@@ -20,7 +20,7 @@ export { createRegistry } from "./registry.js";
 export { parseDamage, parseDamagePools, addSteps, expectedDamage, rollDamage, formatDamage, formulaVariables } from "./model/dice.js";
 export { parseDisable, routineActions, noMultipleAttackPenalty, mentionsStrike } from "./text/hazard-text.js";
 export { drive, driveSync } from "./drive.js";
-export { planWithActions, planWithVariant, variantFor, mechanicalVariants, healsTarget, hasVoidHealing, nativeOf, healingOf, sharedDamageOf } from "./families/shared.js";
+export { planWithActions, planWithVariant, variantFor, mechanicalVariants, healsTarget, harmedBy, modeOfBeing, hasVoidHealing, nativeOf, healingOf, sharedDamageOf } from "./families/shared.js";
 export { HEALING_KIND, healingFamily, healingSteps, healingGaps } from "./families/healing.js";
 export { DIRECT_DAMAGE_KIND, directDamageFamily, directDamageSteps, directDamageGaps, missileCount } from "./families/direct-damage.js";
 export { EFFECT_KIND, effectFamily, effectSteps, effectGaps } from "./families/effect.js";

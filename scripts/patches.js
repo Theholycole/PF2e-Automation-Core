@@ -18,7 +18,7 @@
 // its own version (its markers are checked), so nothing is wrapped twice. The
 // core installs after every module's "ready" handlers have run.
 
-import { clampD20, combineD20Limits, d20Mark, damageMemoryFrom, ignoredImmunitiesOf, ignoredImmunityWords, ignoredResistanceOf, keptImmunities, lowerResistances, loweredWords, readD20Mark, recentSource, boundSource, rewriteRules, rollIgnores, selectiveDifficulty, terrainEffects, combineTerrainEffects, transformCreated, isSystemContextMessage, isTurnChange } from "../src/patch-logic.js";
+import { clampD20, combineD20Limits, D20_MARK, d20Mark, damageMemoryFrom, ignoredImmunitiesOf, ignoredImmunityWords, ignoredResistanceOf, keptImmunities, lowerResistances, loweredWords, readD20Mark, recentSource, boundSource, rewriteRules, rollIgnores, selectiveDifficulty, terrainEffects, combineTerrainEffects, transformCreated, isSystemContextMessage, isTurnChange } from "../src/patch-logic.js";
 import { activeGM, isLeadGM } from "./runtime-utils.js";
 import { wrapMethod } from "./wrap.js";
 import { suiteFlagged } from "../src/dc-privacy.js";
@@ -251,6 +251,11 @@ function installD20() {
     shared().CheckRoll = CheckRoll;
     wrapMethod(CORE_ID, "game.pf2e.Check.roll", async function (roll, check, context = {}, ...rest) {
         const actor = context?.origin?.actor ?? context?.actor ?? null;
+        // (Core review 12-20, optional: a reused check context kept an earlier roll's mark, which readD20Mark reads first. Every roll starts
+        // from a copy of the context's domains without any mark of ours, and adds only its own.)
+        if (Array.isArray(context?.domains) && context.domains.some((domain) => typeof domain === "string" && domain.startsWith(D20_MARK))) {
+            context.domains = context.domains.filter((domain) => !(typeof domain === "string" && domain.startsWith(D20_MARK)));
+        }
         if (actor && d20Providers.length) {
             const limits = combineD20Limits(d20Providers.map((provider) => {
                 try {

@@ -24,10 +24,25 @@ function serialized(actor, work) {
 }
 const hp = (actor) => Number(actor?.hitPoints?.value ?? actor?.system?.attributes?.hp?.value);
 const woundedOf = (actor) => actor?.getCondition?.("wounded")?.value ?? 0;
-// (A condition removal tried twice, read back after each: whether it's gone.)
+// (A condition removal tried twice, read back after each — a write that throws included (Core b2 review 12-20): whether it's gone.)
 async function removeCondition(actor, slug) {
-    for (let attempt = 0; attempt < 2 && actor.hasCondition?.(slug); attempt++) await actor.decreaseCondition(slug, { forceRemove: true });
+    for (let attempt = 0; attempt < 2 && actor.hasCondition?.(slug); attempt++) {
+        try {
+            await actor.decreaseCondition(slug, { forceRemove: true });
+        } catch (error) {
+            console.warn(`pf2e-resolution-core | Removing ${slug} failed.`, error);
+        }
+    }
     return !actor.hasCondition?.(slug);
+}
+// (Wounded raised once: a write that throws may still have landed, so it's read back and never tried again.)
+async function raiseWounded(actor, before) {
+    try {
+        await actor.increaseCondition("wounded");
+    } catch (error) {
+        console.warn("pf2e-resolution-core | Raising Wounded failed.", error);
+    }
+    return woundedOf(actor) > before;
 }
 
 /**
@@ -46,10 +61,7 @@ export function recoverFromDying(actor, wasDying, { keepWounded = false } = {}) 
         if (!dyingRemoved) return { woundedBefore, woundedAfter: woundedOf(actor), woundedRaised: false, keptWounded: keepWounded, awake: false, dyingRemoved: false, incomplete: ["dying"] };
         const awake = await removeCondition(actor, "unconscious");
         if (!awake) incomplete.push("unconscious");
-        if (!keepWounded) {
-            await actor.increaseCondition("wounded");
-            if (!(woundedOf(actor) > woundedBefore)) incomplete.push("wounded");
-        }
+        if (!keepWounded && !(await raiseWounded(actor, woundedBefore))) incomplete.push("wounded");
         const woundedAfter = woundedOf(actor);
         return { woundedBefore, woundedAfter, woundedRaised: woundedAfter > woundedBefore, keptWounded: keepWounded, awake, dyingRemoved: true, incomplete };
     });

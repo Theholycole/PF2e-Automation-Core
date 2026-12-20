@@ -117,3 +117,42 @@ test("the roller handles fortune, misfortune, the d20 clamp and degree maps", ()
 test("missing context services are named", () => {
     assert.deepEqual(missingServices({ distance: () => 5 }, ["distance", "iwr"]), ["iwr"]);
 });
+
+// Core review 12-20, spec 8: a plan compiled with its creature's numbers follows the creature.
+test("cached plans follow their creature, their options and the compiler's own inputs; a dynamic compiler is never cached", async () => {
+    const registry = createRegistry();
+    let compiled = 0;
+    const actor = { uuid: "Actor.Aspect", _stats: { modifiedTime: 1 }, flags: { pf2e: { aspectDC: 27 } } };
+    const plan = (dc) => ({ modelVersion: 12, source: { name: "Aftershock" }, resolution: { kind: "save", check: { statistic: "reflex", dc }, outcomes: {} } });
+    registry.registerCompiler({ module: "ability", handles: (item) => item.type === "action", compile: async (item) => { compiled++; return plan(item.actor.flags.pf2e.aspectDC); } });
+    const item = { uuid: "Actor.Aspect.Item.A", _stats: { modifiedTime: 1 }, type: "action", actor };
+    const dc = async () => (await registry.preparePlan(item)).plan.resolution.check.dc;
+    assert.equal(await dc(), 27);
+    actor.flags.pf2e.aspectDC = 32;
+    actor._stats.modifiedTime = 2; // (Foundry stamps every update to the creature.)
+    assert.equal(await dc(), 32, "the creature changed, the item didn't");
+    assert.equal(await dc(), 32);
+    assert.equal(compiled, 2, "cached again once compiled for the new creature");
+    // (An unlinked token's creature: its token's changes count too.)
+    const tokenActor = { uuid: "Scene.s.Token.t.Actor.a", token: { _stats: { modifiedTime: 5 } }, flags: { pf2e: { aspectDC: 20 } } };
+    const tokenItem = { uuid: "Scene.s.Token.t.Actor.a.Item.A", type: "action", actor: tokenActor };
+    assert.equal((await registry.preparePlan(tokenItem)).plan.resolution.check.dc, 20);
+    tokenActor.flags.pf2e.aspectDC = 24;
+    tokenActor.token._stats.modifiedTime = 6;
+    assert.equal((await registry.preparePlan(tokenItem)).plan.resolution.check.dc, 24);
+    // (Compiled with other options: not the same plan.)
+    const before = compiled;
+    await registry.preparePlan(item, { rank: 3 });
+    assert.equal(compiled, before + 1);
+    // (A compiler's own inputs, and a dynamic compiler.)
+    let level = 1, dynamicCount = 0;
+    registry.registerCompiler({ module: "keyed", handles: (entry) => entry.type === "keyed", cacheKey: () => `level ${level}`, compile: () => plan(10 + level) });
+    registry.registerCompiler({ module: "live", dynamic: true, handles: (entry) => entry.type === "live", compile: () => { dynamicCount++; return plan(1); } });
+    const keyed = { uuid: "Item.k", type: "keyed" };
+    assert.equal(registry.planFor(keyed).plan.resolution.check.dc, 11);
+    level = 2;
+    assert.equal(registry.planFor(keyed).plan.resolution.check.dc, 12);
+    registry.planFor({ uuid: "Item.l", type: "live" });
+    registry.planFor({ uuid: "Item.l", type: "live" });
+    assert.equal(dynamicCount, 2);
+});
