@@ -426,3 +426,15 @@ test("follow-up sharedDamage: inherited, null, replaced; an affliction handoff h
     assert.deepEqual(await run({ sharedDamage: own }), own);
     assert.equal(await run({ sharedDamage: own, afflictionHandoff: { handler: "pseudo-afflictions", name: "V", stages: [] } }), null);
 });
+
+test("2026-12-20: a flat check against a fixed DC (Snuff's DC 10 to end persistent fire): no gap; each target's d20 alone, its rows as rolled", () => {
+    const plan = { modelVersion: 13, source: { name: "Test Snuff" }, rank: 1, resolution: { kind: "check", check: { roll: "flat", statistic: "flat", against: { dc: "fixed", value: 10 } }, outcomes: degreeRows({ success: { effects: [{ kind: "end-condition", slugs: ["persistent-damage-fire"] }] }, criticalSuccess: { effects: [{ kind: "end-condition", slugs: ["persistent-damage-fire"] }] } }) } };
+    assert.deepEqual(saveGaps(plan), []);
+    assert.equal(saveGaps({ ...plan, resolution: { ...plan.resolution, check: { roll: "flat", statistic: "flat", against: { dc: "source" } } } }).length, 1, "a fixed DC only");
+    const { context } = scene({ degrees: {} });
+    context.targets.length = 1;
+    const calls = [];
+    const result = resolveSaveSync(plan, context, { roll: (statistic, options) => { calls.push([statistic, options.actor.id, options.modifier, options.dc]); return { degree: "success" }; } });
+    assert.deepEqual(calls, [["flat", "a", 0, 10]]);
+    assert.deepEqual(result.changes.filter((change) => change.op === "end").map((change) => change.what.conditions), [["persistent-damage-fire"]]);
+});

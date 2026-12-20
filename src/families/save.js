@@ -70,7 +70,9 @@ export function saveGaps(plan) {
     // (2026-10-27, the item module's Essence Prism, Whisperer of Souls, Mountain to the Sky…: a skill or a Lore the same way, "a DC 35 Athletics
     // check" — each roller's own against the DC.)
     const perceptionSave = check?.roll === "save" && (check.statistic === "perception" || isSkillOrLore(check.statistic)) && check.against?.dc === "fixed";
-    if (!check || !(SAVES.includes(check.statistic) || check.statistic === "spell-attack" || check.statistic === "strike" || skillCheck || perceptionSave || check.roll === "automatic")) gaps.push({ path: "resolution.check", what: "check" });
+    // (2026-12-20, the ability module's Snuff: "attempt a @Check[flat|dc:10] to end the persistent damage" — each target's flat check, no modifier.)
+    const flatCheck = check?.roll === "flat" && check.against?.dc === "fixed" && Number(check.against.value) > 0;
+    if (!check || !(SAVES.includes(check.statistic) || check.statistic === "spell-attack" || check.statistic === "strike" || skillCheck || perceptionSave || flatCheck || check.roll === "automatic")) gaps.push({ path: "resolution.check", what: "check" });
     for (const degree of DEGREES) {
         const outcome = resolution.outcomes?.[degree];
         if (!outcome) continue;
@@ -275,6 +277,9 @@ export function* saveSteps(plan, context = {}) {
         } else if (check.roll === "automatic") {
             // No roll at all ("The target takes 3d8 fire damage", 2026-10-10): every target's result is the success row.
             roll = { degree: "success", total: null, natural: null };
+        } else if (check.roll === "flat") {
+            // (Snuff) The target's flat check: a d20 alone against the fixed DC.
+            roll = yield { type: "roll", statistic: "flat", options: { actor, modifier: 0, dc: check.against.value } };
         } else if (check.roll === "skill" || check.roll === "perception") {
             // The actor's skill against the target's DC (Trip: Athletics against Reflex DC).
             // A list of statistics (Escape): the actor's best.
