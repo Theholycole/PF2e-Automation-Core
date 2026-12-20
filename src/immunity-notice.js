@@ -21,10 +21,13 @@ export function noticeHTML(fields) {
     return `<p><strong>Immunity</strong>: ${escape(target)} isn't affected by ${escape(blocked)}${from}${why ? ` (${escape(why)})` : ""}.</p>`;
 }
 
-/** One key per notice, so the same one sent twice within moments (two clients, a re-render) is posted once. */
-export function noticeKey(fields) {
+/**
+ * One key per notice, so the same one sent twice within moments (two clients, a re-render) is posted once. identity: the creature's token or
+ * actor uuid (Core review 12-20: two Goblins of one name each get their notice).
+ */
+export function noticeKey(fields, identity = null) {
     const { target, blocked, why, source } = noticeFields(fields);
-    return [target, blocked, why ?? "", source ?? ""].join("|").toLowerCase();
+    return [identity ?? "", target, blocked, why ?? "", source ?? ""].join("|").toLowerCase();
 }
 
 /** Whether a notice with this key went out within the last `windowMs` (and records it if not). seen: Map key → time. */

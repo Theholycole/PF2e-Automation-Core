@@ -26,6 +26,11 @@ test("selective terrain: listed creatures, by size, the living, the default", ()
     const listed = { creatures: [{ actorUuid: "Actor.a", difficulty: 3 }], actions: ["walk", "fly"] };
     assert.equal(selectiveDifficulty(listed, creature(), "fly"), 3);
     assert.equal(selectiveDifficulty(listed, creature(), "swim"), null);
+    // (Core review 12-20: a Walk-only spec covers Travel too; a flight-only one doesn't reach the ground; exemptions hold for both.)
+    assert.equal(selectiveDifficulty(bySize, creature(), "travel"), 2);
+    assert.equal(selectiveDifficulty(bySize, creature({ size: "sm" }), "travel"), 1);
+    assert.equal(selectiveDifficulty({ actions: ["fly"], default: 2 }, creature(), "travel"), null);
+    assert.equal(selectiveDifficulty({ actions: ["fly"], default: 2 }, creature(), "walk"), null);
     assert.deepEqual(terrainEffects(2), [{ name: "difficulty", difficulty: 2 }]);
     assert.deepEqual(terrainEffects(1), []);
 });
@@ -345,7 +350,6 @@ test("overlapping terrain: highest of ordinary and greater with a suite source; 
     assert.equal(diff([d(3, { suite: true }), d(2)]), 3);
     assert.equal(diff([d(2, { suite: true })]), 2, "one source alone: unchanged");
     assert.equal(diff([d(2, { suite: true }), d(0.5)]), 1, "a custom multiple still multiplies");
-    assert.equal(diff([d(2, { suite: true }), d(2, { suite: true, passthrough: true })]), 4, "an ignored Environment feature stays a factor for that module to divide out");
     const other = { name: "elevation", value: 5 };
     assert.deepEqual(combineTerrainEffects([other, d(2, { suite: true }), d(2)]), [other, { name: "difficulty", difficulty: 2 }], "other effects kept as they are");
     assert.deepEqual(combineTerrainEffects([d(2, { suite: true }), d(0.5)]), [], "a net 1 is no difficulty");
@@ -376,12 +380,26 @@ test("overlapping terrain: the patch marks suite behaviors, combines through Ter
         // (Other behavior types are wrapped too, and marked only when the suite made them.)
         const custom = Object.assign(new Custom(), { behavior: { flags: { "pf2e-automatic-environment-resolution": { weather: true } } }, region: { flags: {} } });
         assert.equal(custom._getTerrainEffects(token, segment)[0].suite, true);
-        // (An Environment feature the creature ignores: passed through for that module's division.)
-        const ice = behavior({ "pf2e-automatic-environment-resolution": { terrain: { key: "ice" } } });
-        const icy = { actor: { ...token.actor, system: { movement: { terrain: { difficult: { ignored: [{ environment: "all", feature: "ice" }] }, greater: { ignored: [] } } } } } };
-        const marked = ice._getTerrainEffects(icy, segment)[0];
-        assert.equal(marked.suite, true);
-        assert.equal(Boolean(marked.passthrough), true);
+        // (Core b1 review 12-20: a registered exemption applies once, before combining. Environment's wind on a flier who ignores it.)
+        const ENV = "pf2e-automatic-environment-resolution";
+        patchesApi.terrain.registerExemption({ module: ENV, exempt: (system, who, step) => (system.region?.flags?.[ENV]?.weatherRegion && step.action === "fly" && who.windProof ? "drop" : null) });
+        assert.equal(patchesApi.terrain.exemptsHere(), true);
+        const wind = behavior({ [ENV]: { weatherRegion: true } });
+        const gmFly = behavior({});
+        const gmGreater = behavior({}, [{ name: "difficulty", difficulty: 3 }]);
+        const fly = { action: "fly" };
+        const proof = { ...token, windProof: true };
+        const at = (who, ...behaviors) => TerrainData.resolveTerrainEffects(behaviors.flatMap((b) => b._getTerrainEffects(who, fly)))?.difficulty ?? 1;
+        assert.equal(at(proof, wind, gmFly), 2, "exempt flier: GM flight difficulty alone (10 feet), not 1");
+        assert.equal(at(token, wind, gmFly), 2, "others: highest of the two (10 feet)");
+        assert.equal(at(proof, wind, gmGreater), 3, "exempt flier, GM greater: greater (15 feet)");
+        assert.equal(at(proof, wind), 1, "wind alone, exempt: nothing (5 feet)");
+        assert.equal(at(token, wind), 2, "wind alone: 10 feet");
+        assert.equal(at(proof, gmFly), 2, "GM alone: unchanged");
+        // (A number in its place: greater downgraded to ordinary.)
+        patchesApi.terrain.registerExemption({ module: "other", exempt: (system) => (system.region?.flags?.["pf2e-automatic-item-resolution"]?.thicket ? 2 : null) });
+        const thicket = behavior({ "pf2e-automatic-item-resolution": { thicket: true } }, [{ name: "difficulty", difficulty: 3 }]);
+        assert.equal(at(token, thicket), 2);
     } finally {
         delete globalThis.foundry;
     }
@@ -401,5 +419,35 @@ test("overlapping terrain with libWrapper: one wrapper per module and method (th
     } finally {
         delete globalThis.libWrapper;
         delete globalThis.foundry;
+    }
+});
+
+// Core review 12-20, standards 2: overlapping damage on one creature doesn't take the other's source.
+test("damage source stamp: bound to the applications running; ambiguous overlap stamps nothing; either completion order", async () => {
+    for (const order of ["bow-first", "sword-first"]) {
+        const fake = fakeFoundry({ spellModulePatches: false });
+        const stamps = {};
+        fake.Actor.prototype.applyDamage = async function (params) {
+            await new Promise((resolve) => setTimeout(resolve, params.delay));
+            const doc = { speaker: { actor: "victim" }, updateSource(data) { stamps[params.item.uuid] = data["flags.pf2e-resolution-core.damageSource"]?.uuid ?? null; } };
+            for (const hook of fake.hooks.preCreateChatMessage ?? []) hook(doc, { flags: { pf2e: { context: { type: "damage-taken" } } } });
+            if (!(params.item.uuid in stamps)) stamps[params.item.uuid] = null;
+            return params.item.uuid;
+        };
+        globalThis.game.actors = { get: () => ({ uuid: "Actor.t" }) };
+        await install(fake);
+        const actor = new fake.Actor();
+        const sword = { uuid: "Item.sword" }, bow = { uuid: "Item.bow" };
+        const [swordDelay, bowDelay] = order === "bow-first" ? [20, 5] : [5, 20];
+        await Promise.all([actor.applyDamage({ item: sword, delay: swordDelay, damage: { instances: [] } }), actor.applyDamage({ item: bow, delay: bowDelay, damage: { instances: [] } })]);
+        // (The one that finishes first can't be told apart: no stamp. The later one is alone by then: its own.)
+        const first = order === "bow-first" ? "Item.bow" : "Item.sword";
+        const second = order === "bow-first" ? "Item.sword" : "Item.bow";
+        assert.equal(stamps[first], null, `${order}: no guess while both run`);
+        assert.equal(stamps[second], second, `${order}: the later one alone gets its own source`);
+        // (One at a time: its own.)
+        for (const key of Object.keys(stamps)) delete stamps[key];
+        await actor.applyDamage({ item: sword, delay: 1, damage: { instances: [] } });
+        assert.equal(stamps["Item.sword"], "Item.sword");
     }
 });

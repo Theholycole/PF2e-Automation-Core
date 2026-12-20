@@ -30,3 +30,32 @@ test("immunity notice: which immunity blocks it", () => {
     assert.equal(immunityWords([{ type: "x", label: "Immunity: Death Effects", test: () => true }], new Set()), "immune to death effects");
     assert.equal(typeWords("frightened"), "immune to frightened");
 });
+
+// Core review 12-20, spec 7: two creatures of one name each get their notice; a repeat for the same one doesn't; a failed post may retry.
+test("immunity notice: same-name creatures are told apart by identity; a failed delivery can be sent again", async () => {
+    const posted = [];
+    let fail = false;
+    globalThis.game = { user: { isGM: true }, users: { filter: (fn) => [{ id: "gm", isGM: true }].filter(fn) }, settings: { get: () => true } };
+    globalThis.ChatMessage = {
+        getSpeaker: ({ token }) => ({ token: token?.id ?? null }),
+        create: async (data) => { if (fail) throw new Error("socket down"); posted.push(data); return data; }
+    };
+    try {
+        const { notify } = await import(`../scripts/immunity-notice.js?fresh=${Math.random()}`);
+        const goblin = (id) => ({ id, uuid: `Scene.s.Token.${id}`, name: "Goblin" });
+        const args = { blocked: "Frightened 1", why: "immune to fear effects" };
+        await notify({ token: goblin("A"), ...args });
+        await notify({ token: goblin("A"), ...args });
+        await notify({ token: goblin("B"), ...args });
+        assert.equal(posted.length, 2, "A once, B once");
+        assert.deepEqual(posted.map((data) => data.speaker.token), ["A", "B"]);
+        fail = true;
+        await notify({ token: goblin("C"), ...args });
+        fail = false;
+        await notify({ token: goblin("C"), ...args });
+        assert.equal(posted.length, 3, "C sent again after its failed post");
+    } finally {
+        delete globalThis.game;
+        delete globalThis.ChatMessage;
+    }
+});

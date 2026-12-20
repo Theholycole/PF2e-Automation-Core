@@ -51,6 +51,10 @@ test("dc privacy: text split across nodes (Elements close review 12-20)", async 
     assert.deepEqual(redactPieces(["Goblin (", "DC 31", "): ", "flat check DC 5"], "opposed"), ["Goblin (", "DC ?", "): ", "flat check DC 5"]);
     assert.deepEqual(redactPieces(["flat check ", "DC 5"], "all"), ["flat check ", "DC 5"]);
     assert.deepEqual(redactPieces(["no numbers"], "all"), ["no numbers"]);
+    // (Core b1 review 12-20: a <br> between pieces (null) keeps the words apart; inline digits still join.)
+    assert.deepEqual(redactPieces(["DC 31", null, "Reflex save"], "all"), ["DC ?", null, "Reflex save"]);
+    assert.deepEqual(redactPieces(["Goblin", null, "DC 31"], "all"), ["Goblin", null, "DC ?"]);
+    assert.deepEqual(redactPieces(["DC 3", "1"], "all"), ["DC ?", ""]);
 });
 
 test("dc privacy: who sees what", () => {

@@ -10,20 +10,55 @@ export function isDying(actor) {
     return actor?.hasCondition?.("dying") === true;
 }
 
-/**
- * After healing: a creature that was dying and now has 1 HP or more loses Dying and Unconscious, and gains Wounded
- * unless `keepWounded`. Returns what changed, or null when nothing did.
- */
-export async function recoverFromDying(actor, wasDying, { keepWounded = false } = {}) {
-    if (!wasDying || !(Number(actor?.hitPoints?.value ?? actor?.system?.attributes?.hp?.value) >= 1) || !isDying(actor)) return null;
-    const woundedBefore = actor.getCondition?.("wounded")?.value ?? 0;
-    await actor.decreaseCondition("dying", { forceRemove: true });
-    if (actor.hasCondition?.("unconscious")) await actor.decreaseCondition("unconscious", { forceRemove: true });
-    if (!keepWounded) await actor.increaseCondition("wounded");
-    return { woundedBefore, woundedAfter: actor.getCondition?.("wounded")?.value ?? 0, woundedRaised: !keepWounded };
+// (Core review 12-20: one recovery at a time per creature, each reading the creature again when its turn comes — two heals landing together
+// used to raise Wounded twice. Keyed by uuid, so two documents for one creature share a queue.)
+const queues = new Map();
+const keyOf = (actor) => actor?.uuid ?? actor;
+function serialized(actor, work) {
+    const key = keyOf(actor);
+    const run = (queues.get(key) ?? Promise.resolve()).catch(() => null).then(work);
+    const tail = run.catch(() => null);
+    queues.set(key, tail);
+    tail.then(() => { if (queues.get(key) === tail) queues.delete(key); });
+    return run;
+}
+const hp = (actor) => Number(actor?.hitPoints?.value ?? actor?.system?.attributes?.hp?.value);
+const woundedOf = (actor) => actor?.getCondition?.("wounded")?.value ?? 0;
+// (A condition removal tried twice, read back after each: whether it's gone.)
+async function removeCondition(actor, slug) {
+    for (let attempt = 0; attempt < 2 && actor.hasCondition?.(slug); attempt++) await actor.decreaseCondition(slug, { forceRemove: true });
+    return !actor.hasCondition?.(slug);
 }
 
-/** "No longer dying; Wounded 0 → 1." for result cards. */
+/**
+ * After healing: a creature that was dying and now has 1 HP or more loses Dying and Unconscious, and gains Wounded
+ * unless `keepWounded`. Returns what changed (read back from the creature), or null when nothing did:
+ * { woundedBefore, woundedAfter, woundedRaised, keptWounded, awake, dyingRemoved, incomplete: [what couldn't be done] }.
+ * Wounded rises only once Dying is really gone.
+ */
+export function recoverFromDying(actor, wasDying, { keepWounded = false } = {}) {
+    if (!wasDying || !actor) return Promise.resolve(null);
+    return serialized(actor, async () => {
+        if (!(hp(actor) >= 1) || !isDying(actor)) return null;
+        const woundedBefore = woundedOf(actor);
+        const incomplete = [];
+        const dyingRemoved = await removeCondition(actor, "dying");
+        if (!dyingRemoved) return { woundedBefore, woundedAfter: woundedOf(actor), woundedRaised: false, keptWounded: keepWounded, awake: false, dyingRemoved: false, incomplete: ["dying"] };
+        const awake = await removeCondition(actor, "unconscious");
+        if (!awake) incomplete.push("unconscious");
+        if (!keepWounded) {
+            await actor.increaseCondition("wounded");
+            if (!(woundedOf(actor) > woundedBefore)) incomplete.push("wounded");
+        }
+        const woundedAfter = woundedOf(actor);
+        return { woundedBefore, woundedAfter, woundedRaised: woundedAfter > woundedBefore, keptWounded: keepWounded, awake, dyingRemoved: true, incomplete };
+    });
+}
+
+/** "No longer dying; Wounded 0 → 1." for result cards — what really changed, and what's left for the GM. */
 export function revivedNote(revived) {
-    return `No longer dying (awake); Wounded ${revived.woundedBefore} → ${revived.woundedAfter}${revived.woundedRaised ? "" : " (this spell doesn't increase it)"}.`;
+    if (revived.dyingRemoved === false) return `Still dying: Dying couldn't be removed — remove it by hand (then Wounded +1${revived.keptWounded ? ", unless this spell says otherwise" : ""}).`;
+    const state = revived.awake === false ? "no longer dying, but still unconscious — remove Unconscious by hand" : "No longer dying (awake)";
+    const wounded = revived.incomplete?.includes("wounded") ? `Wounded couldn't be raised (still ${revived.woundedAfter}) — add it by hand` : `Wounded ${revived.woundedBefore} → ${revived.woundedAfter}${revived.woundedRaised || !(revived.keptWounded ?? !revived.woundedRaised) ? "" : " (this spell doesn't increase it)"}`;
+    return `${state.charAt(0).toUpperCase()}${state.slice(1)}; ${wounded}.`;
 }

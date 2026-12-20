@@ -18,12 +18,10 @@
 // its own version (its markers are checked), so nothing is wrapped twice. The
 // core installs after every module's "ready" handlers have run.
 
-import { clampD20, combineD20Limits, d20Mark, damageMemoryFrom, ignoredImmunitiesOf, ignoredImmunityWords, ignoredResistanceOf, keptImmunities, lowerResistances, loweredWords, readD20Mark, recentSource, rewriteRules, rollIgnores, selectiveDifficulty, terrainEffects, combineTerrainEffects, transformCreated, isSystemContextMessage, isTurnChange } from "../src/patch-logic.js";
+import { clampD20, combineD20Limits, d20Mark, damageMemoryFrom, ignoredImmunitiesOf, ignoredImmunityWords, ignoredResistanceOf, keptImmunities, lowerResistances, loweredWords, readD20Mark, recentSource, boundSource, rewriteRules, rollIgnores, selectiveDifficulty, terrainEffects, combineTerrainEffects, transformCreated, isSystemContextMessage, isTurnChange } from "../src/patch-logic.js";
 import { activeGM, isLeadGM } from "./runtime-utils.js";
 import { wrapMethod } from "./wrap.js";
 import { suiteFlagged } from "../src/dc-privacy.js";
-import { FEATURES } from "../src/environment/catalog.js";
-import { ignoresFeature } from "../src/environment/terrain.js";
 import { checkCreated } from "./immunity-notice.js";
 
 const CORE_ID = "pf2e-resolution-core";
@@ -44,8 +42,13 @@ const ruleRewriters = [];
 const createTransformers = [];
 const d20Providers = [];
 const terrainProviders = [];
+// (Core b1 review 12-20: a module that waives its own region's difficulty for some creatures — Environment's ignored features and wind — says
+// so here, once, before a square's effects combine; it then stops dividing them out of the cost itself.)
+const terrainExemptions = [];
 const lastDamageTypes = new Map();
 const lastDamageSource = new Map();
+// (Core review 12-20: the damage applications running on each creature, for the "takes damage" stamp.)
+const runningDamage = new Map();
 
 const registeredBy = (module) => [damageListeners, ruleRewriters, createTransformers, d20Providers, terrainProviders].some((list) => list.some((entry) => entry.module === module));
 
@@ -113,14 +116,28 @@ function installDamage() {
         }
         const was = lowered.map(({ resistance }) => resistance.value);
         let result;
+        const running = { source: (() => { try { return damageMemoryFrom(current, Date.now()).source; } catch { return null; } })() };
+        const holder = this.uuid;
+        if (!runningDamage.has(holder)) runningDamage.set(holder, new Set());
+        runningDamage.get(holder).add(running);
+        const release = () => {
+            const set = runningDamage.get(holder);
+            set?.delete(running);
+            if (set && !set.size) runningDamage.delete(holder);
+        };
         try {
             for (const { resistance, value } of lowered) resistance.value = value;
             if (immunities) this.attributes.immunities = immunities.kept;
             result = original(current, ...rest);
+        } catch (error) {
+            release();
+            throw error;
         } finally {
             lowered.forEach(({ resistance }, index) => (resistance.value = was[index]));
             if (immunities) this.attributes.immunities = immunities.list;
         }
+        if (typeof result?.then === "function") Promise.resolve(result).then(release, release);
+        else release();
         if (!after.length) return result;
         // The after-callbacks are awaited in order, each on its own, before the
         // caller's await resolves: callers read HP right after applyDamage.
@@ -162,7 +179,7 @@ function installDamage() {
             const actorUuid = document.speaker?.actor ? game.actors.get(document.speaker.actor)?.uuid : null;
             const token = document.speaker?.token && document.speaker?.scene ? game.scenes.get(document.speaker.scene)?.tokens.get(document.speaker.token) : null;
             const key = token?.actor?.uuid ?? actorUuid;
-            const source = recentSource(key ? lastDamageSource.get(key) : null, Date.now());
+            const source = key ? boundSource([...(runningDamage.get(key) ?? [])].map((entry) => entry.source), lastDamageSource.get(key), Date.now()) : null;
             if (source) document.updateSource({ [`flags.${CORE_ID}.damageSource`]: source });
         } catch {
             // The stamp is best effort.
@@ -314,25 +331,28 @@ function installTerrain() {
 // Each region behavior's difficulty is marked with whether a suite module made its region (or the behavior, or a selective spec), then
 // TerrainData.resolveTerrainEffects combines a square's effects by combineTerrainEffects when one is the suite's. Regions none of the
 // suite's modules made combine as Foundry has them. Nothing else in a behavior's answer changes.
-const ENVIRONMENT_ID = "pf2e-automatic-environment-resolution";
 const isSuiteBehavior = (system) => {
     const behavior = system?.behavior ?? system?.parent;
     const region = system?.region ?? behavior?.parent;
     return Boolean(behavior?.flags?.[CORE_ID]?.selectiveTerrain || region?.flags?.[CORE_ID]?.selectiveTerrain || suiteFlagged(behavior?.flags) || suiteFlagged(region?.flags));
 };
-// (The Environment module's ignoring of a feature: its cost function divides that region's multiple back out on square grids.)
-function environmentPassthrough(system, token, segment) {
-    const region = system?.region ?? (system?.behavior ?? system?.parent)?.parent;
-    const key = region?.flags?.[ENVIRONMENT_ID]?.terrain?.key;
-    if (!key || !(FEATURES[key]?.cost > 1) || !["walk", "travel"].includes(segment?.action)) return false;
-    if (!(region.parent?.grid?.isSquare ?? globalThis.canvas?.grid?.isSquare)) return false;
-    const terrain = (token?.actor ?? token?.document?.actor)?.system?.movement?.terrain;
-    return ignoresFeature(key, { difficult: [...(terrain?.difficult?.ignored ?? [])], greater: [...(terrain?.greater?.ignored ?? [])] }) !== "none";
+// (A registered module's waiver for this creature: null, "drop", or a difficulty in its place. The first answer wins.)
+function exemptionFor(system, token, segment) {
+    for (const exemption of terrainExemptions) {
+        try {
+            const answer = exemption.exempt(system, token, segment);
+            if (answer === "drop" || Number.isFinite(Number(answer)) && answer !== null) return answer;
+        } catch (error) {
+            console.warn(`${CORE_ID} | ${exemption.module}'s terrain exemption failed.`, error);
+        }
+    }
+    return null;
 }
 export function markTerrainEffects(system, effects, token, segment) {
     if (!Array.isArray(effects) || !effects.some((effect) => effect?.name === "difficulty") || !isSuiteBehavior(system)) return effects;
-    const passthrough = environmentPassthrough(system, token, segment);
-    return effects.map((effect) => (effect?.name === "difficulty" ? { ...effect, suite: true, ...(passthrough ? { passthrough: true } : {}) } : effect));
+    const waived = exemptionFor(system, token, segment);
+    if (waived === "drop") return effects.filter((effect) => effect?.name !== "difficulty");
+    return effects.map((effect) => (effect?.name === "difficulty" ? { ...effect, ...(waived !== null ? { difficulty: Number(waived) } : {}), suite: true } : effect)).filter((effect) => effect?.name !== "difficulty" || effect.difficulty !== 1);
 }
 
 function installTerrainOverlap() {
@@ -435,7 +455,11 @@ export const patchesApi = Object.freeze({
     }),
     terrain: Object.freeze({
         // provider: { module, name?, selective(behavior) → spec | null } (see src/patch-logic.js selectiveDifficulty)
-        registerProvider: (provider) => register(terrainProviders, provider, ["selective"])
+        registerProvider: (provider) => register(terrainProviders, provider, ["selective"]),
+        // exemption: { module, name?, exempt(system, token, segment) → null (none) | "drop" | a difficulty in its place } — asked for each
+        // suite behavior's difficulty before overlapping terrain combines. exemptsHere() is true while the core applies them.
+        registerExemption: (exemption) => register(terrainExemptions, exemption, ["exempt"]),
+        exemptsHere: () => status.terrainOverlap === "core"
     }),
     conventions: Object.freeze({ activeGM, isLeadGM, isSystemContextMessage, isTurnChange })
 });

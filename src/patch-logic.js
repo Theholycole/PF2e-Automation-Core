@@ -49,7 +49,9 @@ const SIZE_ORDER = ["tiny", "sm", "med", "lg", "huge", "grg"];
  * creature: { uuid, isCreature, size, modeOfBeing }.
  */
 export function selectiveDifficulty(spec, creature, action) {
-    if (!(spec.actions ?? ["walk"]).includes(action)) return null;
+    // (Core review 12-20: Travel is walking for ground terrain — runtime-utils gives both — so a Walk spec covers it.)
+    const actions = spec.actions ?? ["walk"];
+    if (!actions.includes(action) && !(action === "travel" && actions.includes("walk"))) return null;
     const bySize = spec.bySize && creature?.isCreature && SIZE_ORDER.indexOf(creature.size) >= SIZE_ORDER.indexOf(spec.bySize.min) ? Number(spec.bySize.difficulty) : null;
     const byLiving = spec.living && creature?.isCreature && (creature.modeOfBeing ?? "living") === "living" ? Number(spec.living.difficulty) : null;
     const listed = (spec.creatures ?? []).find((entry) => entry.actorUuid === creature?.uuid)?.difficulty;
@@ -59,9 +61,9 @@ export function selectiveDifficulty(spec, creature, action) {
 // ---- Overlapping difficult terrain (Suite review 12-20, Astra's ruling) ----
 // Foundry multiplies the difficulties of overlapping regions (2 × 2 = 4, which PF2e reads as greater difficult terrain). PF2e has only
 // difficult (+5 feet) and greater difficult terrain (+10 feet) for a square (Player Core p. 423). Where a suite region takes part, the square
-// takes the highest of its ordinary and greater difficulties (2 and 3); a custom multiple (any other value) still multiplies, and so does a
-// passthrough effect (an Environment feature the creature ignores, which that module's cost function divides back out). With no suite
-// region taking part: null (Foundry's own rule stands).
+// takes the highest of its ordinary and greater difficulties (2 and 3); a custom multiple (any other value) still multiplies. A creature's
+// exemptions are applied before this, once (scripts/patches.js markTerrainEffects). With no suite region taking part: null (Foundry's own
+// rule stands).
 export const STANDARD_DIFFICULTIES = Object.freeze([2, 3]);
 export function combineTerrainEffects(effects) {
     const list = [...(effects ?? [])];
@@ -72,7 +74,7 @@ export function combineTerrainEffects(effects) {
     for (const effect of difficulties) {
         const value = Number(effect.difficulty);
         if (!Number.isFinite(value) || value <= 0) continue;
-        if (!effect.passthrough && STANDARD_DIFFICULTIES.includes(value)) highest = Math.max(highest, value);
+        if (STANDARD_DIFFICULTIES.includes(value)) highest = Math.max(highest, value);
         else multiple *= value;
     }
     const difficulty = highest * multiple;
@@ -103,6 +105,20 @@ export function damageMemoryFrom(params, now) {
 /** The remembered source if it's recent enough to belong to this damage message. */
 export function recentSource(source, now) {
     if (!source || now - source.at > DAMAGE_SOURCE_WINDOW_MS) return null;
+    return { uuid: source.uuid, actor: source.actor, type: source.type, ranged: source.ranged };
+}
+
+/**
+ * The source to stamp on a "takes damage" message (Core review 12-20): the damage applications still running on that creature when PF2e
+ * writes it. One (or several from the same item): its source. Several from different sources: none — which one this message belongs to
+ * can't be told. None running: the last one, if recent.
+ */
+export function boundSource(active, last, now) {
+    const running = [...(active ?? [])].filter(Boolean);
+    if (!running.length) return recentSource(last, now);
+    const key = (source) => `${source.uuid}|${source.actor}`;
+    if (new Set(running.map(key)).size > 1) return null;
+    const source = running[running.length - 1];
     return { uuid: source.uuid, actor: source.actor, type: source.type, ranged: source.ranged };
 }
 

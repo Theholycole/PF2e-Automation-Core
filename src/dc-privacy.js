@@ -107,12 +107,18 @@ export function redactDCText(text, mode) {
  * read as one text; a hidden number's first piece takes the "?", and its digits in later pieces are dropped.
  */
 export function redactPieces(pieces, mode) {
-    const joined = pieces.join("");
+    // (Core b1 review 12-20: a null piece is a line break — <br> — read as one, so "DC 31", break, "Reflex save" stays two words.)
+    const joined = pieces.map((piece) => piece ?? "\n").join("");
     const ranges = redactionRanges(joined, mode);
     if (!ranges.length) return [...pieces];
     const out = [];
     let offset = 0;
     for (const piece of pieces) {
+        if (piece === null || piece === undefined) {
+            out.push(piece ?? null);
+            offset += 1;
+            continue;
+        }
         let next = "";
         for (let index = 0; index < piece.length; index++) {
             const at = offset + index;

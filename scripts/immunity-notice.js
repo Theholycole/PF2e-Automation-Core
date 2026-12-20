@@ -43,16 +43,30 @@ const enabled = () => {
 
 const leadGM = () => game.users?.activeGM ?? game.users?.find?.((user) => user.active && user.isGM) ?? null;
 
-async function post(fields, speaker, onceKey = null) {
+async function post(fields, speaker, onceKey = null, identity = null) {
     if (onceKey && once.has(onceKey)) return null;
-    if (seenRecently(seen, noticeKey(fields), Date.now())) return null;
+    const key = noticeKey(fields, identity);
+    if (seenRecently(seen, key, Date.now())) return null;
     if (onceKey) once.add(onceKey);
+    // (Core review 12-20: a notice that wasn't delivered may be sent again.)
+    const forget = () => {
+        seen.delete(key);
+        if (onceKey) once.delete(onceKey);
+    };
     const whisper = (game.users?.filter?.((user) => user.isGM) ?? []).map((user) => user.id);
-    if (!whisper.length) return null;
-    return ChatMessage.create({ content: noticeHTML(fields), whisper, speaker: speaker ?? { alias: "Immunity" }, flags: { [CORE_ID]: { immunityNotice: fields } } }).catch((error) => {
+    if (!whisper.length) {
+        forget();
+        return null;
+    }
+    try {
+        const message = await ChatMessage.create({ content: noticeHTML(fields), whisper, speaker: speaker ?? { alias: "Immunity" }, flags: { [CORE_ID]: { immunityNotice: fields } } });
+        if (!message) forget();
+        return message ?? null;
+    } catch (error) {
+        forget();
         console.warn(`${CORE_ID} | The GM's immunity notice failed.`, error);
         return null;
-    });
+    }
 }
 
 /** A GM-only chat line saying what an immunity kept from a creature. → the message (on this client), or null. */
@@ -62,22 +76,23 @@ export async function notify({ actor = null, token = null, target = null, blocke
     const document = token?.document ?? token ?? null;
     const name = target ?? document?.name ?? actor?.name ?? null;
     const fields = noticeFields({ target: name, blocked, why, source });
+    const identity = document?.uuid ?? actor?.uuid ?? null;
     let speaker = null;
     try {
         speaker = actor || document ? ChatMessage.getSpeaker({ actor: actor ?? document?.actor ?? undefined, token: document ?? undefined }) : null;
     } catch {
         speaker = null;
     }
-    if (game.user?.isGM) return post(fields, speaker, onceKey);
+    if (game.user?.isGM) return post(fields, speaker, onceKey, identity);
     const gm = leadGM();
     if (!gm) {
         console.info(`${CORE_ID} | Immunity (no GM logged in to tell): ${fields.target} isn't affected by ${fields.blocked}${fields.why ? ` (${fields.why})` : ""}.`);
         return null;
     }
     // (A player's client: the GM's posts it, so the whisper isn't the player's own message.)
-    if (seenRecently(seen, `sent|${noticeKey(fields)}`, Date.now())) return null;
+    if (seenRecently(seen, `sent|${noticeKey(fields, identity)}`, Date.now())) return null;
     if (onceKey) once.add(onceKey);
-    game.socket?.emit?.(SOCKET, { type: "immunityNotice", to: gm.id, fields, speaker, once: onceKey });
+    game.socket?.emit?.(SOCKET, { type: "immunityNotice", to: gm.id, fields, speaker, once: onceKey, identity });
     return null;
 }
 
@@ -143,7 +158,7 @@ export function listenForNotices() {
     game.socket?.on?.(SOCKET, (message) => {
         if (message?.type !== "immunityNotice" || !game.user?.isGM) return;
         if (message.to && message.to !== game.user.id) return;
-        post(noticeFields(message.fields ?? {}), message.speaker ?? null, typeof message.once === "string" ? message.once : null);
+        post(noticeFields(message.fields ?? {}), message.speaker ?? null, typeof message.once === "string" ? message.once : null, typeof message.identity === "string" ? message.identity : null);
     });
 }
 

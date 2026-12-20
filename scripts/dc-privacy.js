@@ -56,6 +56,7 @@ export function speakerHasPlayerOwner(message) {
 }
 
 // The text's block: its nearest block-level element inside the card (text never joins across paragraphs, cells or buttons).
+const BREAKS = new Set(["BR", "HR", "WBR"]);
 const BLOCKS = new Set(["P", "DIV", "LI", "TD", "TH", "TR", "SECTION", "HEADER", "FOOTER", "H1", "H2", "H3", "H4", "H5", "H6", "LABEL", "BUTTON", "BLOCKQUOTE", "DT", "DD", "SUMMARY", "DETAILS", "ARTICLE", "LEGEND", "OPTION"]);
 function blockOf(node, root) {
     for (let element = node.parentElement; element; element = element.parentElement) {
@@ -67,22 +68,25 @@ function blockOf(node, root) {
 /** Hide the DCs in a rendered message's element (mode "all" or "opposed"). */
 export function redactElement(root, mode) {
     if (!root || !mode) return;
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    // (Text nodes, and line breaks as null: Core b1 review 12-20.)
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
     const nodes = [];
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-        if (!SKIP.has(node.parentElement?.tagName)) nodes.push(node);
+        if (node.nodeType === 1) {
+            if (BREAKS.has(node.tagName)) nodes.push({ breakAt: node });
+        } else if (!SKIP.has(node.parentElement?.tagName)) nodes.push(node);
     }
     // (Elements close review 12-20: a DC split across nodes — "<strong>DC</strong> 31" — is read as one text, block by block.)
     const groups = new Map();
     for (const node of nodes) {
-        const block = blockOf(node, root);
+        const block = blockOf(node.breakAt ?? node, root);
         if (!groups.has(block)) groups.set(block, []);
         groups.get(block).push(node);
     }
     for (const group of groups.values()) {
-        const next = redactPieces(group.map((node) => node.nodeValue), mode);
+        const next = redactPieces(group.map((node) => (node.breakAt ? null : node.nodeValue)), mode);
         group.forEach((node, index) => {
-            if (next[index] !== node.nodeValue) node.nodeValue = next[index];
+            if (!node.breakAt && next[index] !== node.nodeValue) node.nodeValue = next[index];
         });
     }
     for (const element of root.querySelectorAll("*")) {

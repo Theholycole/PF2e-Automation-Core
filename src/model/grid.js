@@ -68,7 +68,9 @@ export function planForcedMove(token, { point, direction = "away", feet, stopAt 
     const settled = freeSpaceNear(token, at, start, world) ?? start;
     if (settled.x !== at.x || settled.y !== at.y) stoppedBy ??= "occupied";
     const feetLeft = stoppedBy === "wall" || stoppedBy === "edge" ? Math.max(0, Number(feet) - moved) : 0;
-    return { to: settled, squares: taken, stoppedBy, feetLeft };
+    // (Core review 12-20: the squares it really went — where it ended, not the steps tried before a creature sent it back.)
+    const went = Math.round(Math.max(Math.abs(settled.x - start.x), Math.abs(settled.y - start.y)) / size);
+    return { to: settled, squares: went, stoppedBy, feetLeft };
 }
 
 // --- Distance and emanations (auras) -------------------------------------------
