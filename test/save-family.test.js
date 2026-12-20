@@ -412,3 +412,17 @@ test("2026-10-27: the user's own skill against a fixed DC, its rows on the targe
     resolveSaveSync(plan, context, { roll: (statistic, options) => { calls.push([statistic, options.actor?.id, options.target?.id, options.modifier, options.dc]); return { degree: "failure" }; } });
     assert.deepEqual(calls, [["medicine", context.caster.id, "a", 17, 28]]);
 });
+
+// (2026-12-20, Astra's recheck 4: a follow-up's damage pool — inherited when the key is absent, none on null, its own when given, none for an
+// affliction handoff.)
+test("follow-up sharedDamage: inherited, null, replaced; an affliction handoff has none", async () => {
+    const pool = { rollOnce: true, components: [{ id: "0", formula: "6d6[fire]", type: null, category: null }] };
+    const own = { rollOnce: true, components: [{ id: "1", formula: "2[sonic]", type: null, category: null }] };
+    const base = { kind: "save", check: { roll: "save", statistic: "fortitude", basic: false, against: { dc: "fixed", value: 20 } }, sharedDamage: pool };
+    const planWith = (extra) => ({ modelVersion: 13, source: { name: "Pool" }, rank: 1, resolution: { ...base, outcomes: Object.fromEntries(["criticalSuccess", "success", "failure", "criticalFailure"].map((degree) => [degree, { damage: { mode: "none", multiplier: 0, sourceComponentIds: [] }, effects: [], ...(degree === "failure" ? { followUps: [{ kind: "save", check: { statistic: "reflex" }, outcomes: {}, ...extra }] } : {}) }])) } });
+    const run = async (extra) => { const s = scene({ degrees: { a: "failure" } }); return (await resolveSave(planWith(extra), { ...s.context, targets: [s.creatures.a] }, s.io)).changes.find((change) => change.op === "followUp").plan.resolution.sharedDamage; };
+    assert.deepEqual(await run({}), pool);
+    assert.equal(await run({ sharedDamage: null }), null);
+    assert.deepEqual(await run({ sharedDamage: own }), own);
+    assert.equal(await run({ sharedDamage: own, afflictionHandoff: { handler: "pseudo-afflictions", name: "V", stages: [] } }), null);
+});
