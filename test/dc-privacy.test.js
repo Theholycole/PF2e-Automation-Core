@@ -88,3 +88,29 @@ test("dc privacy: an alias-only card isn't its author's character's (Suite revie
         delete globalThis.ChatMessage;
     }
 });
+
+test("dc privacy: Ability and Item check headings stay distinct from the adjacent title", async (t) => {
+    const { redactElement } = await import("../scripts/dc-privacy.js");
+    const { document, NodeFilter } = globalThis;
+    t.after(() => {
+        if (document === undefined) delete globalThis.document;
+        else globalThis.document = document;
+        if (NodeFilter === undefined) delete globalThis.NodeFilter;
+        else globalThis.NodeFilter = NodeFilter;
+    });
+    const root = { tagName: "HEADER", querySelectorAll: () => [] };
+    const title = { tagName: "STRONG", parentElement: root };
+    const check = { tagName: "SPAN", parentElement: root, classList: { contains: (name) => name === "aar-check" } };
+    const nodes = [
+        { parentElement: title, nodeValue: "Avalanche Breath" },
+        { parentElement: check, nodeValue: "DC 3" },
+        { parentElement: check, nodeValue: "3 basic Reflex save" },
+    ];
+    globalThis.NodeFilter = { SHOW_ELEMENT: 1, SHOW_TEXT: 4 };
+    globalThis.document = { createTreeWalker: () => {
+        let i = 0;
+        return { nextNode: () => nodes[i++] };
+    } };
+    redactElement(root, "all");
+    assert.deepEqual(nodes.map((node) => node.nodeValue), ["Avalanche Breath", "DC ?", " basic Reflex save"]);
+});

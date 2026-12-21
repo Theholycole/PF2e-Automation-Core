@@ -60,7 +60,9 @@ const BREAKS = new Set(["BR", "HR", "WBR"]);
 const BLOCKS = new Set(["P", "DIV", "LI", "TD", "TH", "TR", "SECTION", "HEADER", "FOOTER", "H1", "H2", "H3", "H4", "H5", "H6", "LABEL", "BUTTON", "BLOCKQUOTE", "DT", "DD", "SUMMARY", "DETAILS", "ARTICLE", "LEGEND", "OPTION"]);
 function blockOf(node, root) {
     for (let element = node.parentElement; element; element = element.parentElement) {
-        if (element === root || BLOCKS.has(element.tagName)) return element;
+        // Ability and Item put the check right against the title in separate flex children.
+        // Joining them would turn "Breath" and "DC 33" into the unrecognizable "BreathDC 33".
+        if (element === root || BLOCKS.has(element.tagName) || element.classList?.contains("aar-check")) return element;
     }
     return root;
 }
