@@ -9,7 +9,7 @@ import { fromSuite, redactDCText, redactPieces, redactionMode, suiteFlagged } fr
 const CORE_ID = "pf2e-resolution-core";
 const SETTING = "hideMonsterDCs";
 const SKIP = new Set(["SCRIPT", "STYLE", "TEXTAREA"]);
-const ATTRIBUTES = ["title", "data-tooltip", "aria-label", "placeholder"];
+const ATTRIBUTES = ["title", "data-tooltip", "data-tooltip-text", "data-tooltip-html", "aria-label", "placeholder"];
 
 export function registerDCPrivacySetting() {
     game.settings.register(CORE_ID, SETTING, {

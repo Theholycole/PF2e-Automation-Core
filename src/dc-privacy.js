@@ -47,14 +47,17 @@ export function redactionMode({ isGM = false, showDCs = false, enabled = true, s
 // A flat check bound to this DC: "flat check DC 5", "Its flat check: 14, DC 15", "flat check 12 against DC 11" (the words come right
 // before it) or "DC 11 flat check", "DC 5 flat" (right after it). Suite review 12-20: only its own words count — not a flat check later in
 // the line ("Goblin (DC 31): flat check DC 5", "Reflex DC 31, flat check DC 5") and not "flat-footed".
-const FLAT_BEFORE = /flat[\s-]*check\b[\s:(]*(?:\d+[\s,]*)?(?:(?:against|vs\.?)\s+)?$/i;
+// (Re-review 12-22: a verb between may come too, "the flat check failed (12 vs DC 7)".)
+const FLAT_BEFORE = /flat[\s-]*check\b(?:\s+(?:failed|fails|succeeded|succeeds|was|is|rolled|result))?[\s:(]*(?:\d+[\s,]*)?(?:(?:against|vs\.?)\s+)?$/i;
 const FLAT_AFTER = /^[\s-]*flat(?![\s-]*footed)(?:[\s-]*check)?\b/i;
 const isFlat = (text, start, end) => FLAT_BEFORE.test(text.slice(Math.max(0, start - 40), start)) || FLAT_AFTER.test(text.slice(end, end + 30));
 
 // "DC 21", "DC: 21", "DC21".
 const ANY_DC = /\bDC(\s*:?\s*)(\d+)\b/g;
 // "vs DC 21", "against DC 21", "against the target's DC 19", "vs. AC 18", "against Kobold's Reflex DC 17".
-const OPPOSED = /\b(against|vs\.?|versus)(\s+(?:[^\s.;:,()]+\s+){0,3}?)(DC|AC)(\s*:?\s*)(\d+)\b/gi;
+// (Re-review 12-22: a creature's name of several words between, "against Goblin War Chanter's Perception DC 25" — up to eight words,
+// never past punctuation.)
+const OPPOSED = /\b(against|vs\.?|versus)(\s+(?:[^\s.;:,()]+\s+){0,8}?)(DC|AC)(\s*:?\s*)(\d+)\b/gi;
 // "Goblin (DC 31): success", "Goblin (AC 18): hit".
 const LISTED = /(\(\s*)(DC|AC)(\s*:?\s*)(\d+)(\s*\)\s*:)/gi;
 
@@ -108,12 +111,16 @@ export function redactDCText(text, mode) {
  */
 export function redactPieces(pieces, mode) {
     // (Core b1 review 12-20: a null piece is a line break — <br> — read as one, so "DC 31", break, "Reflex save" stays two words.)
-    const joined = pieces.map((piece) => piece ?? "\n").join("");
+    // (Re-review 12-22: a piece that starts "DC"/"AC" right after a word in another node — "<strong>Breath</strong><span>DC 33</span>" — is
+    // read with a space between, so "BreathDC" can't hide it; any card, not only the ability module's .aar-check.)
+    const glued = pieces.map((piece, index) => index > 0 && typeof piece === "string" && /^(?:DC|AC)\b/i.test(piece) && /[A-Za-z0-9]$/.test(pieces[index - 1] ?? ""));
+    const joined = pieces.map((piece, index) => (glued[index] ? " " : "") + (piece ?? "\n")).join("");
     const ranges = redactionRanges(joined, mode);
     if (!ranges.length) return [...pieces];
     const out = [];
     let offset = 0;
-    for (const piece of pieces) {
+    for (const [pieceIndex, piece] of pieces.entries()) {
+        if (glued[pieceIndex]) offset += 1;
         if (piece === null || piece === undefined) {
             out.push(piece ?? null);
             offset += 1;

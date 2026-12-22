@@ -114,3 +114,16 @@ test("dc privacy: Ability and Item check headings stay distinct from the adjacen
     redactElement(root, "all");
     assert.deepEqual(nodes.map((node) => node.nodeValue), ["Avalanche Breath", "DC ?", " basic Reflex save"]);
 });
+
+test("re-review 12-22: a long creature name before an opposed DC, a verb before a flat check's DC, a DC glued to a word in another node, tooltips", async () => {
+    const { redactDCText, redactPieces } = await import("../src/dc-privacy.js");
+    assert.equal(redactDCText("Thievery +12 against Goblin War Chanter's Perception DC 25: fails", "opposed"), "Thievery +12 against Goblin War Chanter's Perception DC ?: fails");
+    assert.equal(redactDCText("Athletics 25 vs the ogre warrior's Fortitude DC 21", "opposed"), "Athletics 25 vs the ogre warrior's Fortitude DC ?");
+    assert.equal(redactDCText("the flat check failed (12 vs DC 7)", "all"), "the flat check failed (12 vs DC 7)");
+    assert.equal(redactDCText("Reflex DC 31, flat check DC 5", "all"), "Reflex DC ?, flat check DC 5");
+    assert.deepEqual(redactPieces(["Breath", "DC 33 basic Reflex"], "all"), ["Breath", "DC ? basic Reflex"]);
+    assert.deepEqual(redactPieces(["Reflex ", "DC", " 31"], "all"), ["Reflex ", "DC", " ?"]);
+    const source = (await import("node:fs")).readFileSync(new URL("../scripts/dc-privacy.js", import.meta.url), "utf8");
+    assert.match(source, /"data-tooltip-text"/);
+    assert.match(source, /"data-tooltip-html"/);
+});
