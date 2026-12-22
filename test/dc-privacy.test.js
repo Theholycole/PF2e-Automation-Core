@@ -127,3 +127,13 @@ test("re-review 12-22: a long creature name before an opposed DC, a verb before 
     assert.match(source, /"data-tooltip-text"/);
     assert.match(source, /"data-tooltip-html"/);
 });
+
+test("Astra's 12-22 recheck 7: a compact DC after a separate bold word, and a tooltip's markup, are hidden", async () => {
+    const { redactPieces: pieces, redactMarkup } = await import("../src/dc-privacy.js");
+    assert.deepEqual(pieces(["Breath", "DC33"], "all"), ["Breath", "DC?"]);
+    assert.deepEqual(pieces(["Breath", "", "DC33 Reflex"], "all"), ["Breath", "", "DC? Reflex"]);
+    assert.equal(redactMarkup("Strike against AC <b>23</b>", "opposed"), "Strike against AC <b>?</b>");
+    assert.equal(redactMarkup("<b>Breath</b>DC33", "all"), "<b>Breath</b>DC?");
+    assert.equal(redactMarkup("Fortitude<br>DC 31", "all"), "Fortitude<br>DC ?");
+    assert.equal(redactMarkup("no numbers <i>here</i>", "all"), "no numbers <i>here</i>");
+});

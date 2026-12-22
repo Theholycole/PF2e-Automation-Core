@@ -4,7 +4,7 @@
 // The GM sees everything. PF2e's metagame setting "Show DCs" and the world setting
 // "Hide monster DCs from players" turn it off.
 
-import { fromSuite, redactDCText, redactPieces, redactionMode, suiteFlagged } from "../src/dc-privacy.js";
+import { fromSuite, redactDCText, redactMarkup, redactPieces, redactionMode, suiteFlagged } from "../src/dc-privacy.js";
 
 const CORE_ID = "pf2e-resolution-core";
 const SETTING = "hideMonsterDCs";
@@ -95,7 +95,7 @@ export function redactElement(root, mode) {
         for (const name of ATTRIBUTES) {
             const value = element.getAttribute(name);
             if (!value) continue;
-            const next = redactDCText(value, mode);
+            const next = redactMarkup(value, mode);
             if (next !== value) element.setAttribute(name, next);
         }
     }

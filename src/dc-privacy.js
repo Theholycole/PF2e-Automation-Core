@@ -113,7 +113,10 @@ export function redactPieces(pieces, mode) {
     // (Core b1 review 12-20: a null piece is a line break — <br> — read as one, so "DC 31", break, "Reflex save" stays two words.)
     // (Re-review 12-22: a piece that starts "DC"/"AC" right after a word in another node — "<strong>Breath</strong><span>DC 33</span>" — is
     // read with a space between, so "BreathDC" can't hide it; any card, not only the ability module's .aar-check.)
-    const glued = pieces.map((piece, index) => index > 0 && typeof piece === "string" && /^(?:DC|AC)\b/i.test(piece) && /[A-Za-z0-9]$/.test(pieces[index - 1] ?? ""));
+    // (The text just before a piece: the last piece with any, back to a line break.)
+    const before = (index) => { for (let at = index - 1; at >= 0; at--) { if (pieces[at] == null) return ""; if (pieces[at]) return pieces[at]; } return ""; };
+    // (Astra's 12-22 recheck 7: compact too — "<b>Breath</b>DC33", the digits right after "DC".)
+    const glued = pieces.map((piece, index) => index > 0 && typeof piece === "string" && /^(?:DC|AC)(?![A-Za-z])/i.test(piece) && /[A-Za-z0-9]$/.test(before(index)));
     const joined = pieces.map((piece, index) => (glued[index] ? " " : "") + (piece ?? "\n")).join("");
     const ranges = redactionRanges(joined, mode);
     if (!ranges.length) return [...pieces];
@@ -139,3 +142,15 @@ export function redactPieces(pieces, mode) {
     return out;
 }
 
+
+/**
+ * (Astra's 12-22 recheck 7.) The same over an attribute holding markup — a data-tooltip-html "against AC <b>23</b>": its text between the
+ * tags read as one (a line break or block tag a break), its tags kept as they were.
+ */
+export function redactMarkup(value, mode) {
+    if (typeof value !== "string" || !value.includes("<")) return redactDCText(value, mode);
+    const parts = value.split(/(<[^>]*>)/);
+    const pieces = parts.map((part, index) => (index % 2 ? (/^<\/?(?:br|p|div|li|ul|ol|tr|td|th|h\d|section|hr)\b/i.test(part) ? null : "") : part));
+    const next = redactPieces(pieces, mode);
+    return parts.map((part, index) => (index % 2 ? part : next[index])).join("");
+}
